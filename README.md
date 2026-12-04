@@ -69,7 +69,7 @@ same whichever runs it.
 With Zig 0.17. Add the dependency (this writes the hash into `build.zig.zon`):
 
 ```sh
-zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.3.tar.gz
+zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.4.tar.gz
 ```
 
 In `build.zig`:
@@ -345,6 +345,12 @@ measurements: [docs/HISTORY.md](docs/HISTORY.md). How the engine works:
   Zig 0.17 upgrade gaps, wins or ties 12/15 shared cases against Rust `regex` 1.13.1, and
   passes the 18-stage release gate (`GATE-PASS`; [release notes](docs/RELEASE_NOTES_v0.9.3.md),
   [benchmarks](docs/BENCHMARKS.md)).
+- **v0.9.4: `StringTrie` fast path and `code_point` `First` skip for `/u` and `/v`.**
+  Adds a compact CSR `StringTrie` fast path with AVX2 ASCII-band skipping for standalone
+  Unicode properties of strings (`\p{RGI_Emoji}+ /v`: `0.9 → 415.2 MB/s` / **461×**,
+  `10,994 → 41.1 ns` / **267×**, **10.9× ahead of V8 warm**) and an HIR-based `First`
+  skip for large `/u`/`/v` patterns that exceed the DFA cap
+  ([release notes](docs/RELEASE_NOTES_v0.9.4.md)).
 - **To 1.0** ([docs/plans/ROADMAP_1.0.md](docs/plans/ROADMAP_1.0.md)): E0 (v0.5.1) → E1, full
   F6b (v0.6.0) → F7c: API freeze and documentation (v0.7.0, done) → T0 throughput
   (v0.7.1, done) → a DFA for T0 ([docs/plans/T0-A.md](docs/plans/T0-A.md)) and the full

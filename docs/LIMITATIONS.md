@@ -1,6 +1,6 @@
 # Limitations - zregex
 
-What zregex does and doesn't do **today**, as of 0.9.3 (AOT & SIMD performance wave, pre-1.0 hardening, C header, Zig 0.17, API freeze since 0.7.0, T0 throughput, T0's DFA, and F5c: `v` on T0).
+What zregex does and doesn't do **today**, as of 0.9.4 (`StringTrie` + `code_point` skip, AOT & SIMD performance wave, pre-1.0 hardening, C header, Zig 0.17, API freeze since 0.7.0, T0 throughput, T0's DFA, and F5c: `v` on T0).
 Each entry was checked against the code, its tests or V8 (Node 26). How each item got here, phase by phase, is in [HISTORY.md](HISTORY.md);
 what a release promises is in [API.md](API.md).
 
