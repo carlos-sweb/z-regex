@@ -1,195 +1,49 @@
-# zregex Examples
+# z-regex Examples
 
-This directory contains practical examples demonstrating how to use the zregex library.
+Practical examples demonstrating both the convenience facade and the zero-allocation host API of `z-regex` (Zig 0.17+).
+
+## Building and running
+
+All examples are wired into `build.zig` so they stay verified against the current library API:
+
+```sh
+zig build examples
+./zig-out/bin/basic_usage
+./zig-out/bin/capture_groups
+./zig-out/bin/find_all
+./zig-out/bin/validation
+./zig-out/bin/zero_alloc_host
+```
 
 ## Available Examples
 
-### 1. basic_usage.zig
-Demonstrates fundamental operations:
-- Compiling regex patterns
-- Testing if patterns match
-- Finding matches in text
-- Using metacharacters (`.`, `*`, `+`, `?`)
-- Using anchors (`^`, `$`)
-- One-shot convenience functions
+### 1. `basic_usage.zig`
+- Compiling patterns (`Regex.compile`)
+- Full-input checks (`test_`) vs substring search (`find`)
+- Anchors (`^`, `$`), metacharacters and one-shot convenience helpers
 
-**Run:**
-```bash
-zig build-exe basic_usage.zig --dep zregex --mod zregex:../src/main.zig
-./basic_usage
-```
+### 2. `capture_groups.zig`
+- Numbered and nested capturing groups
+- Extracting optional and structured captures via `MatchResult.getCapture`
 
-### 2. capture_groups.zig
-Shows how to work with capture groups:
-- Simple capture groups `(...)`
-- Multiple captures
-- Nested captures
-- Extracting structured data
-- Optional captures
+### 3. `find_all.zig`
+- Finding every match in an input (`Regex.findAll`, `zregex.findAll`)
+- Alternation and empty-result handling
 
-**Run:**
-```bash
-zig build-exe capture_groups.zig --dep zregex --mod zregex:../src/main.zig
-./capture_groups
-```
+### 4. `validation.zig`
+- Exact format validation with anchors and quantifiers
+- Batch validation by compiling once and reusing the `Regex`
 
-### 3. find_all.zig
-Demonstrates finding all matches:
-- Finding multiple occurrences
-- Counting matches
-- Using alternation to find different patterns
-- Handling cases with no matches
-- Using the `findAll()` convenience function
-
-**Run:**
-```bash
-zig build-exe find_all.zig --dep zregex --mod zregex:../src/main.zig
-./find_all
-```
-
-### 4. validation.zig
-Real-world validation examples:
-- Validating exact formats
-- Checking string length with quantifiers
-- Validating against multiple options (alternation)
-- Validating optional parts
-- Prefix/suffix validation
-- Batch validation
-
-**Run:**
-```bash
-zig build-exe validation.zig --dep zregex --mod zregex:../src/main.zig
-./validation
-```
-
-## Quick Reference
-
-### Basic Pattern Compilation
-
-```zig
-const std = @import("std");
-const zregex = @import("zregex");
-
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-defer _ = gpa.deinit();
-const allocator = gpa.allocator();
-
-// Compile once, use many times
-var re = try zregex.Regex.compile(allocator, "pattern");
-defer re.deinit();
-```
-
-### Testing if Pattern Matches
-
-```zig
-const matches = try re.test_("text to test");
-if (matches) {
-    // Pattern matched!
-}
-```
-
-### Finding First Match
-
-```zig
-if (try re.find("search this text")) |match| {
-    defer match.deinit();
-
-    const matched_text = match.group("search this text");
-    const start_pos = match.start;
-    const end_pos = match.end;
-}
-```
-
-### Finding All Matches
-
-```zig
-var matches = try re.findAll("text with multiple matches");
-defer {
-    for (matches.items) |match| {
-        match.deinit();
-    }
-    matches.deinit(allocator);
-}
-
-for (matches.items) |match| {
-    // Process each match
-}
-```
-
-### Working with Capture Groups
-
-```zig
-var re = try zregex.Regex.compile(allocator, "(capture) (this)");
-defer re.deinit();
-
-if (try re.find("capture this")) |match| {
-    defer match.deinit();
-
-    const group1 = match.getCapture(1, "capture this"); // "capture"
-    const group2 = match.getCapture(2, "capture this"); // "this"
-}
-```
-
-### One-Shot Operations (Convenience Functions)
-
-```zig
-// Test without storing compiled regex
-if (try zregex.test_(allocator, "pattern", "text")) {
-    // Matched!
-}
-
-// Find without storing compiled regex
-if (try zregex.find(allocator, "pattern", "text")) |match| {
-    defer match.deinit();
-    // Process match
-}
-
-// Find all without storing compiled regex
-var matches = try zregex.findAll(allocator, "pattern", "text");
-defer {
-    for (matches.items) |match| match.deinit();
-    matches.deinit(allocator);
-}
-```
-
-## Supported Features (Phase 3)
-
-Currently implemented in the engine:
-
-- ✅ **Literals**: `abc`, `hello`
-- ✅ **Metacharacters**: `.` (any character)
-- ✅ **Quantifiers**: `*` (0 or more), `+` (1 or more), `?` (0 or 1), `{n,m}` (range)
-- ✅ **Alternation**: `a|b|c`
-- ✅ **Groups**: `(...)` for capturing
-- ✅ **Anchors**: `^` (start), `$` (end)
-- ✅ **Escapes**: `\.`, `\*`, `\+`, etc.
-
-## Coming Soon (Phase 4+)
-
-Features planned for future phases:
-
-- 🚧 **Character Classes**: `[a-z]`, `[0-9]`, `[^abc]`
-- 🚧 **Shorthand Classes**: `\d` (digits), `\w` (word chars), `\s` (whitespace)
-- 🚧 **Word Boundaries**: `\b`, `\B`
-- 🚧 **Unicode Support**: Full UTF-8 and Unicode properties
-- 🚧 **Lookahead/Lookbehind**: `(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`
-- 🚧 **Named Captures**: `(?<name>...)`
-- 🚧 **Backreferences**: `\1`, `\2`
-- 🚧 **Lazy Quantifiers**: `*?`, `+?`, `??`
+### 5. `zero_alloc_host.zig`
+Recommended pattern for JS engines, scanners and latency-sensitive callers:
+- `Regex.compileWithOptions` (e.g. `.unicode = true`) + `ExecLimits`
+- Reusable `Scratch` (zero allocations once warm) and caller-owned `MatchSlots`
+- `Regex.iterator` over WTF-8 bytes
+- `Regex.execAt` + `Regex.advanceIndex` loop over UTF-16 code units (`Subject`)
 
 ## Notes
 
-- All examples use `GeneralPurposeAllocator` for demonstration
-- Remember to call `deinit()` on regex objects and match results
-- Match results contain borrowed slices from the input, so keep input alive
-- For production use, consider using an arena allocator for match operations
-
-## Getting Help
-
-- Check the main README.md in the project root
-- See the API documentation in docs/
-- Browse the test files in tests/integration_tests.zig for more examples
-
-## Contributing
-
-Found a bug or want to add an example? See CONTRIBUTING.md in the project root.
+- Use `std.heap.DebugAllocator(.{}).init` (Zig 0.17) during development to catch leaks.
+- Always call `deinit()` on compiled `Regex`, `Scratch` and `MatchResult` values.
+- `MatchResult` slices borrow from the original input buffer, so keep the input alive while inspecting matches.
+- See [docs/API.md](../docs/API.md) for the stable API contract (Zig and `include/zregex.h`) and [docs/LIMITATIONS.md](../docs/LIMITATIONS.md) for supported ECMA-262 features.

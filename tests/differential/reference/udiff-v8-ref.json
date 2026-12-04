@@ -1,0 +1,21 @@
+{
+ "seed": 20260401,
+ "count": 1500,
+ "node": "v26.5.0",
+ "counts": {
+  "patterns": 1500,
+  "v8Rejected": 0,
+  "unsupported": 0,
+  "compileError": 0,
+  "stepLimit": 0,
+  "runs": 51000,
+  "same": 50861,
+  "v8MidPairKnown": 139,
+  "different": 0,
+  "utf16VsWtf8Diffs": 0,
+  "otherError": 0
+ },
+ "diffs": [],
+ "encodingDiffs": [],
+ "errors": []
+}

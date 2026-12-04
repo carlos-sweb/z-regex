@@ -359,3 +359,6 @@ test {
 test {
     _ = @import("t0_tests.zig");
 }
+test {
+    _ = @import("hardening_tests.zig");
+}

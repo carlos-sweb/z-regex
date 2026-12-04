@@ -100,12 +100,13 @@ function encodeUtf16(str) {
 }
 
 const NO_CAPTURE = 0xffffffffffffffffn;
+let cachedOptionsType = null;
 
 export function loadZRegex(libPath, { encoding = process.env.ZREGEX_ENCODING || 'utf16' } = {}) {
   if (encoding !== 'wtf8' && encoding !== 'utf16') throw new Error(`unknown encoding ${encoding} (wtf8 or utf16)`);
   koffi.config({ ...koffi.config(), sync_stack_size: NATIVE_STACK_MIB * 1024 * 1024 });
   const lib = koffi.load(libPath);
-  const Options = koffi.struct('ZRegexOptions', {
+  const Options = cachedOptionsType || (cachedOptionsType = koffi.struct('ZRegexOptions', {
     case_insensitive: 'bool',
     multiline: 'bool',
     dot_all: 'bool',
@@ -115,7 +116,7 @@ export function loadZRegex(libPath, { encoding = process.env.ZREGEX_ENCODING || 
     max_recursion_depth: 'uint32_t',
     max_steps: 'uint64_t',
     reserved: koffi.array('uint32_t', 4),
-  });
+  }));
   const fn = {
     compile: lib.func('void* zregex_compile_n(const uint8_t* p, size_t len, const ZRegexOptions* opts)'),
     free: lib.func('void zregex_free(void* re)'),

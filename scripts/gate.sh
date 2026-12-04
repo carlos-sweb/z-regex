@@ -30,6 +30,7 @@ echo "== fuzz"; timeout 1200 zig build test-fuzz-stress >"$G/fuzz.log" 2>&1; ech
 echo "== fuzz (ReleaseSafe)"; timeout 1500 zig build test-fuzz-stress -Doptimize=ReleaseSafe >"$G/fuzz-rs.log" 2>&1; echo "fuzzrs=$?"
 clean_cache tests
 
+echo "== meta"; timeout 60 node --test scripts/test262/meta.test.mjs >"$G/meta.log" 2>&1; echo "meta=$?"
 echo "== t262"; timeout 1500 zig build test262 >"$G/t262.log" 2>&1; echo "t262=$?"; grep -E "engine suite|baseline check|->" "$G/t262.log" | head -12
 echo "== t262w"; timeout 1500 zig build test262-wtf8 >"$G/t262w.log" 2>&1; echo "t262w=$?"; grep -E "engine suite|baseline check|->" "$G/t262w.log" | head -12
 clean_cache test262
@@ -51,6 +52,7 @@ PY
 echo "== lbv8"; timeout 2400 zig build lbdiff-v8 >"$G/lbv8.log" 2>&1; echo "lbv8=$?"; grep -E "^\{|lbdiff-v8 against" "$G/lbv8.log"
 echo "== lbdiff"; timeout 1800 zig build lbdiff >"$G/lbdiff.log" 2>&1; echo "lbdiff=$?"; grep -E "^\| total" "$G/lbdiff.log"; tail -1 "$G/lbdiff.log"
 echo "== ivdiff"; timeout 1200 zig build ivdiff >"$G/ivdiff.log" 2>&1; echo "ivdiff=$?"; grep -E "^\{\"patterns|ivdiff against" "$G/ivdiff.log"
+echo "== udiff"; timeout 1200 zig build udiff-v8 >"$G/udiff.log" 2>&1; echo "udiff=$?"; grep -E "^udiff-v8" "$G/udiff.log"
 clean_cache differentials
 
 echo "== pfdiff"
@@ -77,7 +79,7 @@ clean_cache binary
 echo "== verdict"
 L="$G/gate.log"
 fail=0
-grep -qE "^(fmt|debug|safe|fuzz|fuzzrs|t262|t262w|dv8|lbv8|lbdiff|ivdiff|pf|pfs|t1|lldiff|dfa)=[1-9]" "$L" && { echo "FAIL: a step exited non-zero"; fail=1; }
+grep -qE "^(fmt|debug|safe|fuzz|fuzzrs|meta|t262|t262w|dv8|lbv8|lbdiff|ivdiff|udiff|pf|pfs|t1|lldiff|dfa)=[1-9]" "$L" && { echo "FAIL: a step exited non-zero"; fail=1; }
 grep -qE "check-layers: .* 0 violation" "$L" || { echo "FAIL: layers"; fail=1; }
 grep -q "baseline check: ok" "$G/t262.log" && grep -q "baseline check: ok" "$G/t262w.log" || { echo "FAIL: test262 baseline"; fail=1; }
 grep -qE "dv8 gone [0-9]+ new 0 changed 0" "$L" || { echo "FAIL: differential-v8 new or changed"; fail=1; }

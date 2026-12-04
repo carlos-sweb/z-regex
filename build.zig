@@ -487,6 +487,14 @@ pub fn build(b: *std.Build) void {
     run_ivdiff.has_side_effects = true;
     b.step("ivdiff", "Compare zregex with V8 on every i+v pattern of the corpora against its reference (needs Node + koffi)").dependOn(&run_ivdiff.step);
 
+    // `u`/`v` execution differential against V8 (ROADMAP_COMPLETE 6.6):
+    // generated Unicode patterns over astral pairs, lone surrogates,
+    // LineTerminators and Unicode case folding, in both UTF-16 and WTF-8.
+    const run_udiff = b.addSystemCommand(&.{ "node", "scripts/test262/udiff-v8.mjs", "--check", "tests/differential/reference/udiff-v8-ref.json", "--lib" });
+    run_udiff.addArtifactArg(test262_lib);
+    run_udiff.has_side_effects = true;
+    b.step("udiff-v8", "Compare zregex with V8 on generated u/v patterns (astrals, surrogates, LS/PS, UTF-16 & WTF-8)").dependOn(&run_udiff.step);
+
     // Callgrind probe (E1 P3): fixed work per case on the forward path,
     // `cgprobe N`. Not in the gate. Under valgrind, build with a baseline CPU:
     // `zig build cgprobe -Dcpu=x86_64_v3 --prefix DIR`.
@@ -543,6 +551,7 @@ pub fn build(b: *std.Build) void {
         "capture_groups",
         "find_all",
         "validation",
+        "zero_alloc_host",
     };
     for (example_names) |name| {
         const example_module = b.createModule(.{
