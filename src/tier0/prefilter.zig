@@ -42,6 +42,7 @@ const Program = program.Program;
 const Inst = program.Inst;
 const shiftand = @import("shiftand.zig");
 const teddy = @import("teddy.zig");
+const string_trie = @import("string_trie.zig");
 
 pub const Prefilter = struct {
     /// Every match starts at text position 0.
@@ -56,6 +57,7 @@ pub const Prefilter = struct {
         first: First,
         inner: Inner,
         teddy: *const teddy.Teddy,
+        string_trie: *const string_trie.StringTrie,
     };
 
     pub fn deinit(self: Prefilter, gpa: Allocator) void {
@@ -66,6 +68,7 @@ pub const Prefilter = struct {
             },
             .shift_and => |sa| sa.deinit(gpa),
             .teddy => |td| gpa.destroy(td),
+            .string_trie => |st| st.deinit(gpa),
             else => {},
         }
     }
@@ -114,6 +117,12 @@ pub const First = struct {
     /// When 2 or 3 WTF-8 bytes are possible, stored here for SIMD memchr2/3.
     small8: [3]u8 = .{ 0, 0, 0 },
     small8_len: u8 = 0,
+    /// Lowest and highest ASCII byte (< 0x80) set in `utf8` (`ascii_lo == 0x80`
+    /// when no ASCII byte can start a match), plus whether non-ASCII bytes
+    /// (`>= 0x80`) are allowed — enables SIMD skipping on Unicode/emoji skips.
+    ascii_lo: u8 = 0x80,
+    ascii_hi: u8 = 0,
+    non_ascii: bool = false,
 };
 
 /// The prefilter for `prog`, compiled from `root`.
@@ -155,7 +164,7 @@ pub fn analyze(gpa: Allocator, root: *const hir.Node, prog: *const Program) Allo
 /// prefilters and gets a DFA when eligible (A phase 3).
 pub fn wantsDfa(pf: *const Prefilter) bool {
     return switch (pf.kind) {
-        .literal, .class_run, .shift_and => false,
+        .literal, .class_run, .shift_and, .string_trie => false,
         .first, .inner, .teddy, .none => true,
     };
 }
@@ -279,6 +288,11 @@ fn firstOfWith(prog: *const Program, comptime scan: usize) ?First {
         // Every byte possible: nothing to skip, whatever else follows.
         if (utf8.count() == 256) return null;
     }
+    return finalizeFirst(utf8, utf16, high);
+}
+
+fn finalizeFirst(utf8: Bits, utf16: Bits, high: bool) ?First {
+    if (utf8.count() == 256) return null;
     var f: First = .{ .utf8 = undefined, .utf16 = undefined, .high = high, .single8 = null, .single16 = null };
     expand(utf8, &f.utf8);
     expand(utf16, &f.utf16);
@@ -295,7 +309,118 @@ fn firstOfWith(prog: *const Program, comptime scan: usize) ?First {
         f.small8_len = k;
     }
     if (utf16.count() == 1 and !high) f.single16 = @intCast(utf16.findFirstSet().?);
+    f.non_ascii = f.utf8[0x80];
+    var lo: u8 = 0x80;
+    var hi: u8 = 0;
+    for (0..128) |b| {
+        if (f.utf8[b]) {
+            const bu: u8 = @intCast(b);
+            if (lo == 0x80) lo = bu;
+            hi = bu;
+        }
+    }
+    f.ascii_lo = lo;
+    f.ascii_hi = hi;
     return f;
+}
+
+/// Whether every match of `root` starts at text position 0 (`^` without `m`).
+pub fn anchoredOfHir(root: *const hir.Node) bool {
+    return anchoredNode(root, .{});
+}
+
+fn anchoredNode(node: *const hir.Node, flags: hir.Flags) bool {
+    return switch (node.*) {
+        .modifier_scope => |m| anchoredNode(m.body, m.flags),
+        .capture => |c| anchoredNode(c.body, flags),
+        .assert => |a| a == .caret and !flags.multiline,
+        .seq => |items| for (items) |it| {
+            if (it.* == .empty) continue;
+            break anchoredNode(it, flags);
+        } else false,
+        .alt => |items| blk: {
+            if (items.len == 0) break :blk false;
+            for (items) |it| {
+                if (!anchoredNode(it, flags)) break :blk false;
+            }
+            break :blk true;
+        },
+        else => false,
+    };
+}
+
+/// First-unit set directly from the HIR (no `max_scan` instruction limit),
+/// valid in both `code_unit` and `code_point` modes. Used as the Nivel 1 skip
+/// when a large `u`/`v` program exceeds the DFA cap and falls back to the VM.
+pub fn firstOfHir(root: *const hir.Node, code_point: bool) ?First {
+    var utf8 = Bits.empty;
+    var utf16 = Bits.empty;
+    var high = false;
+    const nullable = collectFirstHir(root, .{}, code_point, &utf8, &utf16, &high);
+    if (nullable) return null;
+    return finalizeFirst(utf8, utf16, high);
+}
+
+fn collectFirstHir(node: *const hir.Node, flags: hir.Flags, code_point: bool, utf8: *Bits, utf16: *Bits, high: *bool) bool {
+    if (utf8.count() == 256) return false;
+    switch (node.*) {
+        .empty, .assert => return true,
+        .modifier_scope => |m| return collectFirstHir(m.body, m.flags, code_point, utf8, utf16, high),
+        .capture => |c| return collectFirstHir(c.body, flags, code_point, utf8, utf16, high),
+        .char_set => |cs| {
+            for (cs.set.ranges) |r| mark(utf8, utf16, high, r.lo, r.hi);
+            return false;
+        },
+        .literal => |l| {
+            if (l.units.len == 0) return true;
+            const u = l.units[0];
+            if (u.raw_byte) {
+                mark(utf8, utf16, high, u.value, u.value);
+                return false;
+            }
+            mark(utf8, utf16, high, u.value, u.value);
+            if (flags.ignore_case) {
+                if (u.value < 0x80) {
+                    const lower = u.value | 0x20;
+                    if (lower >= 'a' and lower <= 'z') {
+                        mark(utf8, utf16, high, lower, lower);
+                        mark(utf8, utf16, high, lower - 0x20, lower - 0x20);
+                        // Unicode case folding: Kelvin sign U+212A <-> 'k', long s U+017F <-> 's'.
+                        if (code_point and (lower == 'k' or lower == 's')) {
+                            mark(utf8, utf16, high, 0x17F, 0x17F);
+                        }
+                    }
+                } else if (code_point) {
+                    // Conservatively allow ASCII fold partners of U+212A / U+017F
+                    // without importing `unicode/` into `tier0`.
+                    mark(utf8, utf16, high, 'k', 'k');
+                    mark(utf8, utf16, high, 'K', 'K');
+                    mark(utf8, utf16, high, 's', 's');
+                    mark(utf8, utf16, high, 'S', 'S');
+                }
+            }
+            return false;
+        },
+        .seq => |items| {
+            for (items) |it| {
+                if (!collectFirstHir(it, flags, code_point, utf8, utf16, high)) return false;
+            }
+            return true;
+        },
+        .alt => |items| {
+            var any_null = false;
+            for (items) |it| {
+                if (collectFirstHir(it, flags, code_point, utf8, utf16, high)) any_null = true;
+            }
+            return any_null;
+        },
+        .repeat => |r| {
+            if (r.max) |mx| if (mx == 0) return true;
+            const body_null = collectFirstHir(r.body, flags, code_point, utf8, utf16, high);
+            return r.min == 0 or body_null;
+        },
+        .backref, .look => return true,
+    }
 }
 
 const Bits = std.StaticBitSet(256);

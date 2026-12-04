@@ -225,17 +225,24 @@ pub fn exec(prog: *const Program, comptime Unit: type, input: []const Unit, mode
     const vm: Vm(Unit) = .{ .prog = prog, .input = input, .mode = mode };
     if (!vm.subject().isPosition(index)) return error.InvalidIndex;
     const pf = &prog.prefilter;
-    // The prefilters hold in code-unit mode only (all of T0 in F4a).
+    // The prefilters hold in code-unit mode; in code-point mode (`u`/`v`)
+    // `anchored`, `string_trie` (Nivel 2) and `first` (Nivel 1 fallback) apply.
     const use_pf = mode == .code_unit;
     // `^` without `m` leads every path: only position 0 can match.
-    const anchored = use_pf and pf.anchored;
+    const anchored = (use_pf or mode == .code_point) and pf.anchored;
     if (anchored and index > 0) return false;
+    if (mode == .code_point and pf.kind == .string_trie) {
+        const m = pf.kind.string_trie.find(Unit, input, index, sticky or anchored) orelse return false;
+        slots[0] = m[0];
+        slots[1] = m[1];
+        return true;
+    }
     // The fast paths never touch `scratch` (prefilter.zig's invariant).
     const found = if (use_pf) switch (pf.kind) {
         .literal => |l| literalSearch(Unit, input, if (Unit == u8) l.utf8 else l.utf16, if (Unit == u8) l.rare8 else l.rare16, index, sticky),
         .class_run => |*c| classRun(Unit, input, c, index, sticky),
         .shift_and => |*sa| sa.find(Unit, input, index, sticky),
-        .first, .inner, .teddy, .none => null,
+        .first, .inner, .teddy, .string_trie, .none => null,
     } else null;
     const result = found orelse blk: {
         if (use_pf and (pf.kind == .literal or pf.kind == .class_run or pf.kind == .shift_and)) break :blk null;
@@ -251,7 +258,9 @@ pub fn exec(prog: *const Program, comptime Unit: type, input: []const Unit, mode
             .inner => |*n| break :blk vm.search(index, at_index, InnerSkip{ .n = n }, scratch),
             .teddy => |td| break :blk vm.search(index, at_index, TeddySkip{ .t = td }, scratch),
             else => {},
-        };
+        } else if (pf.kind == .first) {
+            break :blk vm.search(index, at_index, FirstSkip{ .f = &pf.kind.first }, scratch);
+        }
         break :blk vm.search(index, at_index, NoSkip{}, scratch);
     };
     const m = result orelse return false;
@@ -452,6 +461,33 @@ pub fn Vm(comptime Unit: type) type {
                 if (f.single8) |b| return std.mem.indexOfScalarPos(u8, input, pos, b);
                 if (f.small8_len >= 2) return findSmallBytes(input, pos, f.small8, f.small8_len);
                 var i = pos;
+                if (comptime std.simd.suggestVectorLength(u8)) |w| {
+                    if (f.non_ascii and f.ascii_lo == 0x80) {
+                        const V = @Vector(w, u8);
+                        const Mask = @Int(.unsigned, w);
+                        const v80: V = @splat(0x80);
+                        while (i + w <= input.len) : (i += w) {
+                            const chunk: V = input[i..][0..w].*;
+                            const m: Mask = @bitCast(chunk >= v80);
+                            if (m != 0) return i + @ctz(m);
+                        }
+                    } else if (f.non_ascii and f.ascii_lo <= f.ascii_hi and f.ascii_hi - f.ascii_lo < 64) {
+                        const V = @Vector(w, u8);
+                        const Mask = @Int(.unsigned, w);
+                        const v80: V = @splat(0x80);
+                        const vlo: V = @splat(f.ascii_lo);
+                        const vhi: V = @splat(f.ascii_hi);
+                        while (i + w <= input.len) : (i += w) {
+                            const chunk: V = input[i..][0..w].*;
+                            var m: Mask = @bitCast((chunk >= v80) | ((chunk >= vlo) & (chunk <= vhi)));
+                            while (m != 0) {
+                                const bit = @ctz(m);
+                                if (f.utf8[input[i + bit]]) return i + bit;
+                                m &= m - 1;
+                            }
+                        }
+                    }
+                }
                 while (i < input.len) : (i += 1) if (f.utf8[input[i]]) return i;
                 return null;
             } else {

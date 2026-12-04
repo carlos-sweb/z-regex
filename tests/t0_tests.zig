@@ -256,8 +256,9 @@ test "F5c 2c-b: v runs on T0's VM, plain, tagged and with a DFA" {
     if (zregex.internal.force_backtracker) return error.SkipZigTest;
     const v: zregex.CompileOptions = .{ .v = true };
     // Set operations, nested classes, `\q{...}` and properties of strings
-    // are HIR sets and alternations: the plain VM, with a code-point DFA.
-    for ([_][]const u8{ "[\\p{L}--[a]]+", "[[a-z]&&[^x]]", "[\\q{abc|ab}x]", "\\p{Emoji_Keycap_Sequence}", "[\\w--\\d]{2}" }) |p| {
+    // are HIR sets and alternations: the plain VM, with a code-point DFA
+    // (or `StringTrie` for standalone properties of strings like keycaps).
+    for ([_][]const u8{ "[\\p{L}--[a]]+", "[[a-z]&&[^x]]", "[\\q{abc|ab}x]", "[\\w--\\d]{2}" }) |p| {
         var re = try zregex.Regex.compileWithOptions(testing.allocator, p, v);
         defer re.deinit();
         const t0 = re.t0 orelse {
@@ -266,6 +267,11 @@ test "F5c 2c-b: v runs on T0's VM, plain, tagged and with a DFA" {
         };
         try testing.expect(t0.dfa != null);
         try testing.expect(t0.dfa.?.mode == .code_point);
+    }
+    {
+        var re = try zregex.Regex.compileWithOptions(testing.allocator, "\\p{Emoji_Keycap_Sequence}", v);
+        defer re.deinit();
+        try testing.expectEqual(.string_trie, std.meta.activeTag(re.t0.?.prefilter.kind));
     }
     // Groups: the tagged program.
     {
@@ -879,4 +885,81 @@ test "F5b: \\b under u + i, VM against the backtracker" {
         }
     }
     try testing.expect(extended_seen);
+}
+
+test "RGI_Emoji Nivel 1 (First skip) + Nivel 2 (StringTrie) agree with plain VM (WTF-8 & UTF-16)" {
+    if (zregex.internal.force_backtracker) return error.SkipZigTest;
+    const gpa = testing.allocator;
+
+    const Case = struct {
+        pattern: []const u8,
+        expected_kind: std.meta.Tag(tier0.prefilter.Prefilter.Kind),
+        expect_anchored: bool = false,
+    };
+    const rgi_cases = [_]Case{
+        // Nivel 2: StringTrie fast path (zero NFA/closures).
+        .{ .pattern = "\\p{RGI_Emoji}+", .expected_kind = .string_trie },
+        .{ .pattern = "\\p{RGI_Emoji}", .expected_kind = .string_trie },
+        .{ .pattern = "\\p{RGI_Emoji}*", .expected_kind = .string_trie },
+        .{ .pattern = "^\\p{RGI_Emoji}+", .expected_kind = .string_trie, .expect_anchored = true },
+        .{ .pattern = "\\p{Emoji_Keycap_Sequence}+", .expected_kind = .string_trie },
+        // Nivel 1: large /v pattern with suffix/anchor falls back to VM + HIR First skip.
+        .{ .pattern = "^\\p{RGI_Emoji}+$", .expected_kind = .first, .expect_anchored = true },
+        .{ .pattern = "\\p{RGI_Emoji}+!", .expected_kind = .first },
+        .{ .pattern = "x\\p{RGI_Emoji}+", .expected_kind = .first },
+    };
+
+    const rgi_subjects = [_][]const u8{
+        "",
+        "plain ascii 123 # * hello world",
+        "abc \u{1F1EA}\u{1F1F8} def",
+        "x\u{1F1EA}\u{1F1F8}\u{1F600}!",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+        "keycap 1\u{FE0F}\u{20E3} and #x and 0\u{FE0F}\u{20E3}!",
+        "bad \xA9 \xFF \u{1F600} end",
+    };
+
+    var scratch = zregex.Scratch.init(gpa);
+    defer scratch.deinit();
+
+    for (rgi_cases) |tc| {
+        var re = try zregex.Regex.compileWithOptions(gpa, tc.pattern, .{ .v = true });
+        defer re.deinit();
+        var plain = try zregex.Regex.compileWithOptions(gpa, tc.pattern, .{ .v = true, .t0_prefilters = false });
+        defer plain.deinit();
+
+        const t0 = re.t0.?;
+        try testing.expectEqual(tc.expected_kind, std.meta.activeTag(t0.prefilter.kind));
+        try testing.expectEqual(tc.expect_anchored, t0.prefilter.anchored);
+        if (tc.expected_kind == .string_trie) {
+            try testing.expectEqual(@as(usize, 0), t0.insts.len);
+        }
+
+        for (rgi_subjects) |s8| {
+            const s16 = try zregex.internal.subject.utf16FromWtf8(gpa, s8);
+            defer gpa.free(s16);
+            for ([_]zregex.Subject{ .{ .wtf8 = s8 }, .{ .utf16 = s16 } }) |subj| {
+                for ([_]bool{ false, true }) |sticky| {
+                    var re_s = re;
+                    re_s.sticky = sticky;
+                    var pl_s = plain;
+                    pl_s.sticky = sticky;
+                    var i: usize = 0;
+                    while (i <= subj.len()) : (i += 1) {
+                        if (!subj.isPosition(i)) continue;
+                        // Skip mid-surrogate-pair in UTF-16 code_point mode.
+                        if (subj == .utf16 and i > 0 and i < s16.len and s16[i] >= 0xDC00 and s16[i] <= 0xDFFF and s16[i - 1] >= 0xD800 and s16[i - 1] <= 0xDBFF) continue;
+                        var got_buf: [2]?usize = undefined;
+                        var got_out: zregex.MatchSlots = .{ .slots = &got_buf };
+                        var want_buf: [2]?usize = undefined;
+                        var want_out: zregex.MatchSlots = .{ .slots = &want_buf };
+                        const got = try re_s.execAt(subj, i, &scratch, &got_out, .{});
+                        const want = try pl_s.execAt(subj, i, &scratch, &want_out, .{});
+                        try testing.expectEqual(want, got);
+                        if (got) try testing.expectEqualSlices(?usize, &want_buf, &got_buf);
+                    }
+                }
+            }
+        }
+    }
 }

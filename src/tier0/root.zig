@@ -15,6 +15,7 @@ pub const pikevm_tagged = @import("pikevm_tagged.zig");
 pub const prefilter = @import("prefilter.zig");
 pub const shiftand = @import("shiftand.zig");
 pub const teddy = @import("teddy.zig");
+pub const string_trie = @import("string_trie.zig");
 pub const dfa = @import("dfa.zig");
 pub const onepass = @import("onepass.zig");
 pub const bounded_bt = @import("bounded_bt.zig");
@@ -39,6 +40,7 @@ test {
     _ = prefilter;
     _ = shiftand;
     _ = teddy;
+    _ = string_trie;
     _ = dfa;
     _ = onepass;
     _ = bounded_bt;

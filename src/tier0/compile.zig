@@ -29,6 +29,7 @@ const Set = program.Set;
 const prefilter = @import("prefilter.zig");
 const dfa = @import("dfa.zig");
 const onepass = @import("onepass.zig");
+const string_trie = @import("string_trie.zig");
 
 /// Why a pattern stays on the backtracker in F4a.
 pub const Ineligible = enum {
@@ -171,6 +172,17 @@ pub fn compileWith(gpa: Allocator, root: *const hir.Node, options: Options) Erro
 /// twice.
 pub fn compileAccepted(gpa: Allocator, root: *const hir.Node, options: Options) Allocator.Error!Program {
     std.debug.assert((if (options.tagged) checkTagged(root) else check(root)) == null);
+    // Nivel 2: compact `StringTrie` fast path for large `u`/`v` string classes
+    // (`\p{RGI_Emoji}+`, etc.), avoiding emitting 10k+ NFA instructions and closures.
+    if (options.code_point and options.dfa and !options.tagged) {
+        if (try string_trie.build(gpa, root)) |st| {
+            return .{
+                .insts = &.{},
+                .sets = &.{},
+                .prefilter = .{ .anchored = st.anchored, .kind = .{ .string_trie = st } },
+            };
+        }
+    }
     var sets: std.ArrayListUnmanaged(Set) = .empty;
     errdefer {
         for (sets.items) |s| s.set.deinit(gpa);
@@ -198,9 +210,16 @@ pub fn compileAccepted(gpa: Allocator, root: *const hir.Node, options: Options) 
     errdefer prog.deinit(gpa);
     try buildClosures(gpa, &prog);
     if (options.code_point) {
-        // No skip: `first` and `inner` look at code units.
-        if (options.dfa and dfa.eligible(&prog)) prog.dfa = try dfa.build(gpa, &prog, .code_point);
-        if (options.dfa and options.tagged and prog.nslots > 2) prog.onepass = try onepass.build(gpa, &prog, .code_point);
+        if (options.dfa) {
+            prog.prefilter.anchored = prefilter.anchoredOfHir(root);
+            if (dfa.eligible(&prog)) prog.dfa = try dfa.build(gpa, &prog, .code_point);
+            // Nivel 1: when a large `u`/`v` program exceeds the DFA cap and
+            // falls back to the Pike VM, attach a conservative HIR first-unit skip.
+            if (prog.dfa == null) {
+                if (prefilter.firstOfHir(root, true)) |f| prog.prefilter.kind = .{ .first = f };
+            }
+            if (options.tagged and prog.nslots > 2) prog.onepass = try onepass.build(gpa, &prog, .code_point);
+        }
     } else if (options.prefilters) {
         prog.prefilter = try prefilter.analyze(gpa, root, &prog);
         if (options.dfa and prefilter.wantsDfa(&prog.prefilter) and dfa.eligible(&prog)) {

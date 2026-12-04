@@ -426,6 +426,8 @@ fn engineName(re: zregex.Regex) []const u8 {
         .shift_and => if (tagged) "tagged VM, shift_and" else "VM, shift_and",
         .first => if (tagged) "tagged VM, first" else "VM, first",
         .inner => if (tagged) "tagged VM, inner" else "VM, inner",
+        .teddy => if (tagged) "tagged VM, teddy" else "VM, teddy",
+        .string_trie => if (tagged) "tagged VM, string_trie" else "VM, string_trie",
     };
 }
 
