@@ -274,7 +274,10 @@ pub const Regex = struct {
                 match.deinit();
                 break;
             }
-            try matches.append(self.allocator, match);
+            matches.append(self.allocator, match) catch |err| {
+                match.deinit();
+                return err;
+            };
             // Past this match; after an empty one, over one character.
             pos = match.end;
             if (match.end == match.start) pos = self.advanceIndex(.{ .wtf8 = input }, pos);

@@ -9,13 +9,13 @@
 //! **What F4a takes** (`check`), on top of the dispatcher's own condition
 //! (`analyze()` says T0, so no `u`/`v`, no `i` on non-ASCII content, no
 //! `\p`): no capture group (F4b), no backreference or lookaround (T2), no raw
-//! pattern byte (a WTF-8-only notion), and no quantifier that can iterate
-//! over a body that matches empty. ECMA-262 rejects such an iteration
-//! (RepeatMatcher's empty check) and the VM doesn't model that rule before
-//! F4b. `{0,1}` and `{1,1}` are allowed with a nullable body: they don't
-//! iterate, so there is no "next, empty iteration" to reject; `{1,1}` is the
-//! body once and `{0,1}` the body or nothing, in the priority order of its
-//! branches.
+//! pattern byte (a WTF-8-only notion), and no quantifier with an optional
+//! iteration (`max == null` or `max > min`) over a body that matches empty.
+//! ECMA-262 rejects an empty optional iteration (RepeatMatcher step 2.b,
+//! including `{0,1}` / `?`), which the plain program doesn't model; those
+//! route to the tagged program's phase product (`checkTagged`). Fixed
+//! counts (`min == max`, e.g. `{1,1}` or `{2,2}`) have no optional
+//! iteration and stay allowed here.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -88,8 +88,10 @@ fn checkNode(node: *const hir.Node, flags: hir.Flags, tagged: bool) ?Ineligible 
         },
         .repeat => |r| {
             if (r.policy == .possessive) return .possessive;
-            const iterates = r.max == null or r.max.? > 1;
-            if (!tagged and iterates and hir.nullable(r.body)) return .nullable_repeat;
+            // RepeatMatcher step 2.b applies to every optional iteration above
+            // `min`, including `{0,1}` (`?`): plain T0 has no phase product.
+            const has_optional = r.max == null or r.max.? > r.min;
+            if (!tagged and has_optional and hir.nullable(r.body)) return .nullable_repeat;
             return checkNode(r.body, flags, tagged);
         },
         .capture => |c| return if (tagged) checkNode(c.body, flags, tagged) else .capture,
@@ -602,6 +604,7 @@ test "check: what stays on the backtracker in F4a" {
     const opt_e: hir.Node = .{ .repeat = .{ .min = 0, .max = 1, .policy = .greedy, .syntax_form = .question, .body = &e } };
     const star_e: hir.Node = .{ .repeat = .{ .min = 0, .max = null, .policy = .greedy, .syntax_form = .star, .body = &opt_e } };
     const two_e: hir.Node = .{ .repeat = .{ .min = 2, .max = 2, .policy = .greedy, .syntax_form = .counted, .body = &e } };
+    const opt_two_e: hir.Node = .{ .repeat = .{ .min = 1, .max = 2, .policy = .greedy, .syntax_form = .counted, .body = &e } };
     const cap: hir.Node = .{ .capture = .{ .index = 1, .name = null, .body = &a } };
     const look: hir.Node = .{ .look = .{ .behind = false, .negated = false, .body = &a } };
     const raw: hir.Node = .{ .literal = .{ .units = &.{.{ .value = 0xE9, .raw_byte = true }} } };
@@ -609,9 +612,13 @@ test "check: what stays on the backtracker in F4a" {
     const fold: hir.Node = .{ .modifier_scope = .{ .flags = .{ .ignore_case = true }, .body = &e9 } };
     const big: hir.Node = .{ .repeat = .{ .min = 2_000_000, .max = 2_000_000, .policy = .greedy, .syntax_form = .counted, .body = &a } };
     try testing.expectEqual(@as(?Ineligible, null), check(&a));
-    try testing.expectEqual(@as(?Ineligible, null), check(&opt_e)); // {0,1} over empty: allowed
+    // `{0,1}` over nullable has an optional iteration (RepeatMatcher step 2.b)
+    // and routes to the tagged program; fixed `{2,2}` has none and stays plain.
+    try testing.expectEqual(@as(?Ineligible, .nullable_repeat), check(&opt_e));
     try testing.expectEqual(@as(?Ineligible, .nullable_repeat), check(&star_e));
-    try testing.expectEqual(@as(?Ineligible, .nullable_repeat), check(&two_e));
+    try testing.expectEqual(@as(?Ineligible, null), check(&two_e));
+    try testing.expectEqual(@as(?Ineligible, .nullable_repeat), check(&opt_two_e));
+    try testing.expectEqual(@as(?Ineligible, null), checkTagged(&opt_e));
     try testing.expectEqual(@as(?Ineligible, .capture), check(&cap));
     try testing.expectEqual(@as(?Ineligible, .lookaround), check(&look));
     try testing.expectEqual(@as(?Ineligible, .raw_byte), check(&raw));
