@@ -10,7 +10,7 @@ The 19 declarations at the root of the `zregex` module:
 
 | Symbol | What it is |
 |---|---|
-| `version` | The package version, a string (`"0.9.0"`). |
+| `version` | The package version, a string (`"0.9.1"`). |
 | `Regex` | A compiled pattern: `compile`, `compileWithOptions`, `deinit`, `matchFull`, `test_`, `find`, `findAt`, `findFrom`, `findAll`, `execAt`, `iterator`, `advanceIndex`, `replace`, `replaceAll`, `getPattern`, `groupCount`, `slotCount`. |
 | `CompileOptions` | The flags: `case_insensitive` (`i`), `multiline` (`m`), `dot_all` (`s`), `sticky` (`y`), `unicode` (`u`), `v`, and `possessive` (an extension: `*+`, `++`, `?+`). The four diagnostic fields are outside the contract (section 2). |
 | `RegexError` | What `Regex.compile`, the byte-offset methods and the one-shot functions fail with (section 3). |
@@ -26,15 +26,16 @@ The 19 declarations at the root of the `zregex` module:
 | `unicode` | `isInCategory` and `UnicodeProperty`: the General_Category tables, for reuse outside the engine. |
 | `internal` | The engine's pieces, outside the contract (section 2). |
 
-**The C API** (`src/c_api.zig`, `zig build shared`) is stable for FFI consumers, such as
+**The C API** (`src/c_api.zig`, declared in `include/zregex.h`, built with `zig build shared`) is stable for C and FFI consumers, such as
 this repository's test262 harness:
 - its 40 exported `zregex_*` symbols;
 - the `ZRegexOptions` layout (an `extern struct`; `reserved` fields for additions);
 - the `ZRegexError` codes (section 3).
 
-It is not a documented public C API: there is no C header and no C++ wrapper; a caller
-declares the functions it uses from `src/c_api.zig`. What is stable is the ABI above, so
-such declarations keep working across releases.
+`zig build` installs `zig-out/include/zregex.h` alongside the shared library, and
+`zig build test-c-header` (included in `zig build test`) compiles and runs
+`tests/c_api_test.c` in strict C11 against the header and `libzregex` to keep all 40
+declarations and struct layouts in sync.
 
 **Execution limits** (`ExecLimits`) are part of the contract:
 - **`max_steps` counts per start position**, not per execution (1,000,000 by default). A

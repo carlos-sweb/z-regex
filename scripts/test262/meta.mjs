@@ -36,24 +36,37 @@ export function readMeta(source) {
   return meta;
 }
 
+const isLineTerminator = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+
 /**
- * For parse-phase negative tests: the single regex literal that follows
- * `$DONOTEVALUATE();`, e.g. `/(?-s:a)/;` -> { body: '(?-s:a)', flags: '' }.
- * Uses the JS RegularExpressionLiteral lexical grammar (escapes and
- * `[...]` classes can hold an unescaped `/`). Returns null when the rest of
- * the file isn't exactly one literal statement (plus comments).
+ * Inspect the body of a parse-phase negative test after `$DONOTEVALUATE();`
+ * using the JS RegularExpressionLiteral lexical grammar (ECMA-262 §12.9.5).
+ *
+ * Returns one of:
+ *   - `{ kind: 'literal', body, flags }`: a lexically valid JS regex literal
+ *     statement (possibly with invalid flags, which the caller validates).
+ *   - `{ kind: 'host_lexer', detail }`: a test whose error is in the JS
+ *     lexical grammar (`/*`, `//`, unescaped `/` or `\`, or a raw/escaped
+ *     LineTerminator in the literal), never in the RegExp Pattern grammar.
+ *   - `{ kind: 'host_flags', detail }`: a unicode escape inside the literal's
+ *     flags (`RegularExpressionFlags`, validated by the JS parser).
+ *   - `{ kind: 'unextracted', detail }`: the file does not match the
+ *     single-regex-literal shape after `$DONOTEVALUATE();`.
  */
-export function extractRegexLiteral(source) {
+export function inspectParseNegativeLiteral(source) {
   const marker = source.indexOf('$DONOTEVALUATE();');
-  if (marker < 0) return null;
+  if (marker < 0) return { kind: 'unextracted', detail: 'no $DONOTEVALUATE() marker' };
   const rest = source.slice(marker + '$DONOTEVALUATE();'.length);
   let i = 0;
+  const skipSpace = () => {
+    while (i < rest.length && /\s/.test(rest[i])) i++;
+  };
   const skipSpaceAndComments = () => {
     for (;;) {
-      while (i < rest.length && /\s/.test(rest[i])) i++;
+      skipSpace();
       if (rest.startsWith('//', i)) {
-        const nl = rest.indexOf('\n', i);
-        i = nl < 0 ? rest.length : nl;
+        i += 2;
+        while (i < rest.length && !isLineTerminator(rest[i])) i++;
       } else if (rest.startsWith('/*', i)) {
         const close = rest.indexOf('*/', i + 2);
         if (close < 0) return false;
@@ -63,16 +76,32 @@ export function extractRegexLiteral(source) {
       }
     }
   };
-  if (!skipSpaceAndComments() || rest[i] !== '/') return null;
+  skipSpace();
+  if (rest.startsWith('/*', i) && rest.indexOf('*/', i + 2) < 0) {
+    return { kind: 'host_lexer', detail: 'invalid RegularExpressionFirstChar "*" (starts block comment)' };
+  }
+  if (!skipSpaceAndComments()) {
+    return { kind: 'host_lexer', detail: 'unterminated block comment in regex literal test' };
+  }
+  // `//\n.source;` and `///\n.source;`: the leading `//` is consumed as a
+  // single-line comment by the JS lexer, leaving `.source;`.
+  if (rest.startsWith('.source', i)) {
+    return { kind: 'host_lexer', detail: 'empty or "/" RegularExpressionFirstChar parsed as single-line comment' };
+  }
+  if (rest[i] !== '/') return { kind: 'unextracted', detail: 'no single regex literal after $DONOTEVALUATE()' };
   i++;
   let body = '';
   let inClass = false;
   for (;;) {
-    if (i >= rest.length) return null;
+    if (i >= rest.length) return { kind: 'host_lexer', detail: 'unterminated RegularExpressionLiteral' };
     const c = rest[i];
-    if (c === '\n' || c === '\r' || c === ' ' || c === ' ') return null;
+    if (isLineTerminator(c)) return { kind: 'host_lexer', detail: 'LineTerminator inside RegularExpressionLiteral' };
     if (c === '\\') {
-      if (i + 1 >= rest.length) return null;
+      if (i + 1 >= rest.length) return { kind: 'host_lexer', detail: 'unterminated backslash in RegularExpressionLiteral' };
+      // RegularExpressionBackslashSequence :: \ RegularExpressionNonTerminator
+      if (isLineTerminator(rest[i + 1])) {
+        return { kind: 'host_lexer', detail: 'LineTerminator in RegularExpressionBackslashSequence' };
+      }
       body += c + rest[i + 1];
       i += 2;
       continue;
@@ -86,10 +115,29 @@ export function extractRegexLiteral(source) {
   i++; // closing '/'
   let flags = '';
   while (i < rest.length && /[A-Za-z0-9_$]/.test(rest[i])) flags += rest[i++];
-  if (!skipSpaceAndComments()) return null;
+  if (rest[i] === '\\') {
+    return { kind: 'host_flags', detail: 'unicode escape in RegularExpressionFlags' };
+  }
+  if (rest[i] === '/') {
+    return { kind: 'host_lexer', detail: 'unescaped "/" terminates RegularExpressionLiteral early' };
+  }
+  if (!skipSpaceAndComments()) return { kind: 'unextracted', detail: 'unterminated trailing comment' };
   if (rest[i] === ';') i++;
-  if (!skipSpaceAndComments() || i !== rest.length) return null;
-  return { body, flags };
+  if (!skipSpaceAndComments() || i !== rest.length) {
+    return { kind: 'unextracted', detail: 'no single regex literal after $DONOTEVALUATE()' };
+  }
+  return { kind: 'literal', body, flags };
+}
+
+/**
+ * For parse-phase negative tests: the single regex literal that follows
+ * `$DONOTEVALUATE();`, e.g. `/(?-s:a)/;` -> { body: '(?-s:a)', flags: '' }.
+ * Returns null unless the rest of the file is a single lexically valid JS
+ * RegularExpressionLiteral statement (plus comments).
+ */
+export function extractRegexLiteral(source) {
+  const inspected = inspectParseNegativeLiteral(source);
+  return inspected.kind === 'literal' ? { body: inspected.body, flags: inspected.flags } : null;
 }
 
 /**

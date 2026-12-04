@@ -170,12 +170,9 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     properties_of_strings = b.option(bool, "properties_of_strings", "The six properties of strings other than Emoji_Keycap_Sequence and their table (default true)") orelse true;
 
-    // Module for the exported C ABI (src/c_api.zig). This is *not* a supported public
-    // C/C++ API -- no headers or wrapper are shipped for it. It exists solely as the
-    // FFI substrate the test262 conformance harness (docs/ECMASCRIPT_COMPATIBILITY_PLAN.md
-    // Phase 8) drives zregex through from Node.js. Anyone else wanting to call zregex
-    // from C/C++ can link against the shared library and write their own bindings
-    // against these exported symbols.
+    // Module for the exported C ABI (src/c_api.zig), declared in include/zregex.h.
+    // Built as the shared library consumed by FFI callers (including the test262
+    // conformance harness) and C/C++ consumers via zig-out/include/zregex.h.
     // Public module exposed to downstream consumers via the Zig package manager
     // (e.g. `b.dependency("zregex", .{}).module("zregex")`), with the
     // internal layer modules underneath it.
@@ -187,16 +184,14 @@ pub fn build(b: *std.Build) void {
     // Library Compilation
     // =============================================================================
 
-    // Shared library (.so, .dylib, .dll) -- built purely as the FFI target the
-    // conformance harness loads (see the comment on c_api_module above). No static
-    // library and no headers are installed: there's no supported static-linking or
-    // header-based C/C++ integration path anymore.
+    // Shared library (.so, .dylib, .dll) with its C ABI header (include/zregex.h).
     const shared_lib = b.addLibrary(.{
         .name = "zregex",
         .root_module = c_api_module,
         .version = .{ .major = 1, .minor = 0, .patch = 0 },
         .linkage = .dynamic,
     });
+    shared_lib.installHeader(b.path("include/zregex.h"), "zregex.h");
     b.installArtifact(shared_lib);
 
     // =============================================================================
@@ -231,6 +226,27 @@ pub fn build(b: *std.Build) void {
         .root_module = c_api_module,
     });
     const run_c_api_tests = b.addRunArtifact(c_api_tests);
+
+    // Compile and run a C11 consumer against include/zregex.h and libzregex
+    // to verify the header matches all 40 exported symbols and struct layouts.
+    const c_header_test_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    c_header_test_mod.addCSourceFile(.{
+        .file = b.path("tests/c_api_test.c"),
+        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic" },
+    });
+    c_header_test_mod.addIncludePath(b.path("include"));
+    c_header_test_mod.linkLibrary(shared_lib);
+    const c_header_test_exe = b.addExecutable(.{
+        .name = "test-c-header",
+        .root_module = c_header_test_mod,
+    });
+    const run_c_header_test = b.addRunArtifact(c_header_test_exe);
+    const c_header_test_step = b.step("test-c-header", "Compile and run tests/c_api_test.c against include/zregex.h and libzregex");
+    c_header_test_step.dependOn(&run_c_header_test.step);
 
     // Layer check (docs/REGEX_TIERS_PLAN.md, F2e), its own step: a textual
     // lint of every @import against the layer table, plus canaries that must
@@ -293,6 +309,7 @@ pub fn build(b: *std.Build) void {
     const run_integration_tests = b.addRunArtifact(integration_tests);
 
     test_step.dependOn(&run_c_api_tests.step);
+    test_step.dependOn(&run_c_header_test.step);
     test_step.dependOn(&run_integration_tests.step);
     unit_test_step.dependOn(&run_c_api_tests.step);
 

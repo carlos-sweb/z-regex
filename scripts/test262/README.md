@@ -145,7 +145,8 @@ a newer Node):
 |---|---|
 | `v8_behind_spec` | the test fails with zregex **and** in plain V8 without zregex (control run), so the failure is V8's. `hookedStatus`/`hookedDetail` keep the zregex-side result |
 | `host_feature` | a feature Node's V8 lacks (probed at startup), or V8 can't parse the test |
-| `host_flags` | a parse-negative literal with invalid flags: validating literal flags is the JS lexer's job, not zregex's |
+| `host_flags` | a parse-negative literal with invalid flags or Unicode escapes in flags: validating literal flags is the JS lexer/parser's job, not zregex's |
+| `host_lexer` | a parse-negative test whose syntax error is in the JS `RegularExpressionLiteral` lexical grammar (`/*`, `//`, unescaped `/` or `\`, raw or escaped `LineTerminator` inside `/…/`), verified rejected by V8 at parse time |
 | `host_runner` | `module`/`async` tests, which the vm-based runner doesn't run |
 | `host_bug` | reserved for a reproducible harness/host bug left unfixed |
 

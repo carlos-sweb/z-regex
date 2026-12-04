@@ -7,7 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { loadZRegex, ZRegexCompileError } from './zregex.mjs';
-import { extractRegexLiteral } from './meta.mjs';
+import { inspectParseNegativeLiteral } from './meta.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TEST262 = process.env.ZREGEX_TEST262_DIR;
@@ -138,8 +138,23 @@ function runTest(task) {
   // Early (parse-phase) errors: V8 would reject the whole script, so test
   // zregex directly on the extracted literal instead of running anything.
   if (meta.negative && meta.negative.phase === 'parse') {
-    const lit = extractRegexLiteral(source);
-    if (!lit) return result('unextracted', 'no single regex literal after $DONOTEVALUATE()');
+    const lit = inspectParseNegativeLiteral(source);
+    if (lit.kind === 'unextracted') return result('unextracted', lit.detail);
+    if (lit.kind === 'host_lexer' || lit.kind === 'host_flags') {
+      // Double-check that V8 itself rejects the file at parse time with the
+      // expected error type before classifying it as a host lexer/flag test.
+      try {
+        new vm.Script(source, { filename: rel });
+        return result('harness_error', `${lit.kind} classification mismatch: V8 parsed the script cleanly`);
+      } catch (e) {
+        const expected = meta.negative.type || 'SyntaxError';
+        const got = errorName(e);
+        if (got !== expected) {
+          return result('harness_error', `${lit.kind} expected V8 ${expected}, got ${got}`);
+        }
+        return result('skipped_host', `${lit.detail}: JS literal lexical grammar belongs to the host`, { reason: lit.kind });
+      }
+    }
     if (!validLiteralFlags(lit.flags)) {
       return result('skipped_host', `invalid literal flags "${lit.flags}": flag validation belongs to the host`, { reason: 'host_flags' });
     }

@@ -4,7 +4,7 @@ An ECMA-262 regular expression engine in Zig, independent of the JavaScript engi
 
 [![Zig 0.17+](https://img.shields.io/badge/zig-0.17%2B-orange)](https://ziglang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![test262](https://img.shields.io/badge/test262-3383%2F3406%20run%2C%20432%20skipped-blue)](#compatibility)
+[![test262](https://img.shields.io/badge/test262-3383%2F3387%20run%2C%20451%20skipped-blue)](#compatibility)
 [![T0](https://img.shields.io/badge/T0-complete-green)](docs/REGEX_TIERS_PLAN.md)
 
 ## What it is
@@ -19,10 +19,11 @@ An ECMA-262 regular expression engine in Zig, independent of the JavaScript engi
 - Engine-agnostic: no dependency on a JS engine's values, objects or garbage collector.
 - A convenience facade for plain Zig use: `find`, `findAll`, `test_`, `replace`,
   `replaceAll`, and `Regex.iterator` (every match without allocating).
-- A C ABI (`src/c_api.zig`, `zig build shared`): 40 `zregex_*` symbols, stable for FFI
-  consumers such as the test262 harness ([docs/API.md](docs/API.md)). It is not a
-  documented public C API: there is no C header, and callers declare the functions they use
-  from `src/c_api.zig`.
+- A C ABI (`src/c_api.zig`, declared in `include/zregex.h`, `zig build shared`): 40
+  `zregex_*` symbols, stable for C and FFI consumers such as the test262 harness
+  ([docs/API.md](docs/API.md)). `zig build` installs `zig-out/include/zregex.h` alongside
+  the shared library, and `zig build test-c-header` verifies the header against all 40
+  exported symbols.
 
 ## Status
 
@@ -36,8 +37,8 @@ An ECMA-262 regular expression engine in Zig, independent of the JavaScript engi
   Lookbehind: fixed length without captures (F6b step 1), and outside `u`/`v` any other
   without a lookaround inside, captures and backreferences included (F6b(1)-(3)); the rest
   is `error.UnsupportedFeature`.
-- **test262: 3383 of the 3406 entries that run (99.3%); 432 are skipped**, most of them
-  RegExp modifiers and host-only cases: see Compatibility.
+- **test262: 3383 of the 3387 engine entries that run (99.9%); 451 are skipped**, most of
+  them RegExp modifiers and host-only cases: see Compatibility.
 - **Divergences from V8** in the differential: 0 different results; 2 patterns hit the step
   limit (T2).
 
@@ -208,18 +209,19 @@ against V8, Rust regex, PCRE2, zig-regex and zoptia0regex.
 
 ## Compatibility
 
-- **test262: 3383 of the 3406 entries that run (99.3%)**, the same status with UTF-16 and
-  WTF-8 subjects. Baseline: `scripts/test262/baseline.json`. The 23 that run and don't pass:
-  4 lookbehind entries that are `UnsupportedFeature` (2 with a lookaround inside a backward
-  lookbehind, `nested-lookaround`, a 1.x decision; 2 under `u`, `named-groups/lookbehind`),
-  4 host (JS lexer) and 15 not extractable.
-- **432 test262 entries are skipped** and are not in 3383/3406:
+- **test262: 3383 of the 3387 engine entries that run (99.9%)**, the same status with UTF-16
+  and WTF-8 subjects. Baseline: `scripts/test262/baseline.json`. The only 4 entries that run
+  and don't pass are lookbehinds rejected as `UnsupportedFeature` (2 with a lookaround inside
+  a backward lookbehind, `nested-lookaround`, a 1.x decision; 2 under `u`,
+  `named-groups/lookbehind`).
+- **451 test262 entries are skipped** and are not in 3383/3387:
 
   | Skipped | Entries | Why |
   |---|---|---|
   | `v` flag | 1 | The 311 entries that pass run (`scripts/test262/v-subset.json`); the other is the host's |
   | RegExp modifiers (ES2025) | 377 | Not implemented, pending until further notice; the harness excludes this unsupported engine feature |
   | Legacy RegExp (Annex B statics) | 52 | Host |
+  | JS regex literal lexer / flag escapes | 19 | Host (`RegularExpressionLiteral` lexical grammar: `/*`, `//`, unescaped `/` or `\`, raw/`\` + LineTerminator, `\uXXXX` in flags; verified rejected by V8 at parse time) |
   | Fail in V8 itself / host flag validation | 2 | Host |
 
   Node 26 enables 78 additional passing entries compared with the Node 22 baseline

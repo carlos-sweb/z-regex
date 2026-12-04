@@ -1,23 +1,26 @@
 # Limitations - zregex
 
-What zregex does and doesn't do **today**, as of 0.9.0 (the API freeze of 0.7.0, plus T0 throughput, T0's DFA, and F5c: `v` on T0).
-Each entry was checked against the code, its tests or V8 (Node 22). How each item got here, phase by phase, is in [HISTORY.md](HISTORY.md);
+What zregex does and doesn't do **today**, as of 0.9.1 (Zig 0.17 migration, API freeze since 0.7.0, T0 throughput, T0's DFA, and F5c: `v` on T0).
+Each entry was checked against the code, its tests or V8 (Node 26). How each item got here, phase by phase, is in [HISTORY.md](HISTORY.md);
 what a release promises is in [API.md](API.md).
 
 ## Status
 
-- **test262:** 3305 of the 3328 entries that run pass (99.3 %), in UTF-16 and in WTF-8;
-  510 are skipped: 509 by the harness (its runner, or a feature its Node lacks, such as
-  the 377 of RegExp modifiers) and 1 of the `v` flag (`scripts/test262/features.json`).
+- **test262:** 3383 of the 3387 engine entries that run pass (99.9 %), in UTF-16 and in WTF-8;
+  451 are skipped: 377 RegExp modifiers (ES2025, not implemented), 52 legacy RegExp (host),
+  19 JS RegularExpressionLiteral lexical/flag parse tests (`host_lexer`/`host_flags`,
+  belonging to the JS lexer rather than the RegExp pattern engine), 2 host-only cases, and
+  1 of the `v` flag (`scripts/test262/features.json`).
   Of the `v` flag's 314 entries, the 311 of the engine suite that pass run
   (`v-subset.json`); the rest: 1 host, and 2 of the host
-  suite (they pass; that suite isn't in the count). Of the 23 that run and don't pass: 4 are lookbehinds
-  zregex rejects as `UnsupportedFeature` (2 `nested-lookaround`, 2 under `u` in
-  `named-groups/lookbehind`), 4 fail in the JS lexer (host), 15 can't be extracted.
+  suite (they pass; that suite isn't in the count). The only 4 engine entries that run and
+  don't pass are lookbehinds zregex rejects as `UnsupportedFeature` (2 `nested-lookaround`,
+  2 under `u` in `named-groups/lookbehind`).
 - **Against V8:** `zig build differential-v8` (4,000 generated patterns), `lbdiff-v8`
   (5,580 patterns with a lookbehind) and `ivdiff` (1,059 patterns with `i` and `v`) give
   no pattern with a different result: every difference is `UnsupportedFeature`.
-- **The C API** exports 40 `zregex_*` symbols (`zig build shared`).
+- **The C API** exports 40 `zregex_*` symbols (`zig build shared`), declared in
+  `include/zregex.h` and verified by `zig build test-c-header`.
 
 ## The rule: honest errors
 
@@ -216,10 +219,10 @@ literal's simple pair): a silent wrong result, which the freeze doesn't allow. S
   the input; `execAt` and `iterator` give offsets in the `Subject`'s units (bytes in
   WTF-8, code units in UTF-16). `lastIndex`, `exec` arrays and `Symbol.replace` belong to
   the host.
-- **The C API** (`src/c_api.zig`, `zig build shared`) is stable for FFI consumers such as
-  this repository's test262 harness: its 40 symbols, `ZRegexOptions`'s layout and the
-  error codes follow [API.md](API.md). It is not a documented public C API: there is no
-  header, and callers declare the functions themselves from `src/c_api.zig`.
+- **The C API** (`src/c_api.zig`, declared in `include/zregex.h`, `zig build shared`) is
+  stable for C and FFI consumers such as this repository's test262 harness: its 40 symbols,
+  `ZRegexOptions`'s layout and the error codes follow [API.md](API.md), verified against the
+  header by `zig build test-c-header`.
 
 ## Confirmed bugs
 

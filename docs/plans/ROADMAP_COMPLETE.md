@@ -107,7 +107,7 @@ Cifras de `docs/BENCHMARKS.md` (v0.8.0, `execAt`, mejor de 10 rondas) salvo que 
 
 | # | Qué es | Coste | Riesgo | Impacto | Dep. | Destino |
 |---|---|---|---|---|---|---|
-| 4.1 | **Cabecera C** (`zregex.h`) generada o escrita a mano, con un test que la compile contra la `.so` (hoy no hay: cada consumidor declara las funciones desde `src/c_api.zig`, LIMITATIONS y API.md) | *est.* 1-2 días | B (aditivo: no cambia el ABI) | uso: consumidores C/FFI | — | **1.0.0** |
+| 4.1 | **Cabecera C** (`include/zregex.h`) + test C11 (`tests/c_api_test.c`, `zig build test-c-header`, incluido en `zig build test`) contra `libzregex` cubriendo los 40 símbolos y el layout de `ZRegexOptions` | hecho | — | uso: consumidores C/FFI | — | **hecho** |
 | 4.2 | **`docs/API.md` dice `version` = "0.7.1"** (no se actualizó en v0.8.0) | minutos | B | doc | — | **hecho** (limpieza pre-1.0: "0.8.0") |
 | 4.3 | **Campos de diagnóstico de `CompileOptions`** (`force_tier`, `tier_diagnostic`, `t0_prefilters`, `t2_look_linear`): API.md ya los deja fuera del contrato. Decidir antes de 1.0 si se mueven a `internal` (un cambio de API) o se quedan documentados como inestables | decisión | B | API | — | **1.0.0** (decisión) |
 | 4.4 | **Nombres de grupo para `execAt`/`iterator` y la C ABI:** hoy `getNamedCapture` es de `MatchResult` (la fachada). Un `groupIndex(name)` o `groupNames()` estable (a verificar qué expone la C ABI) | *est.* 1 día | B (aditivo) | uso: hosts JS (`groups` del resultado de `exec`) | — | 1.x |
@@ -140,8 +140,8 @@ Cifras de `docs/BENCHMARKS.md` (v0.8.0, `execAt`, mejor de 10 rondas) salvo que 
 | # | Qué es | Coste | Riesgo | Impacto | Dep. | Destino |
 |---|---|---|---|---|---|---|
 | 6.1 | **test262: 4 de lookbehind** (`nested-lookaround.js` ×2 = B6; `named-groups/lookbehind.js` ×2 = hacia atrás bajo `u`) | con 1.10 y 1.11 | — | compl. | 1.10, 1.11 | 1.x |
-| 6.2 | **test262: 4 fails del host** (`S7.8.5_A1.5_T1/T3`, `A2.5_T1/T3`: `\` + LineTerminator, que es error del lexer de JS; zregex coincide con V8) | — | — | — | — | **nunca**: son del host (F7 ítem 19) |
-| 6.3 | **test262: 15 `unextracted`** (literales que el extractor del harness no saca: LineTerminator en el literal, flags con escapes unicode) | — | — | — | — | **nunca** para el motor; mejorar el extractor es opcional (*est.* 1 día) |
+| 6.2 | **test262: 4 fails del host** (`S7.8.5_A1.5_T1/T3`, `A2.5_T1/T3`: `\` + LineTerminator en literal JS): bug del extractor corregido en `scripts/test262/meta.mjs`; ahora pasan a `skipped_host` (`host_lexer`) verificados por V8 | hecho | — | limpieza harness | — | **hecho** |
+| 6.3 | **test262: 15 `unextracted`** (literales con `LineTerminator` crudo, `/*`, `//`, `/` sin escapar, `\uXXXX` en flags): clasificados como `skipped_host` (`host_lexer`/`host_flags`) tras verificar que V8 los rechaza en parseo; test unitario en `scripts/test262/meta.test.mjs` | hecho | — | limpieza harness | — | **hecho** |
 | 6.4 | **test262 con `v`:** **hecho** en la limpieza pre-1.0. De las 314 entradas con `regexp-v-flag`: 313 pasan (311 de la suite del motor, activadas en `scripts/test262/v-subset.json`, y 2 de la suite del host; 26 de ellas desde el fix de 1.7, 46 desde 1.1-1.3, 122 desde 2a+2b, 22 desde 2c-a y 2 desde 2c-b); 1 del host. Ningún resultado incorrecto. Al cerrar F5c: volver a medir con `run.mjs --with-feature regexp-v-flag` y ampliar la lista | hecho | — | compl. | — | **hecho** |
 | 6.5 | **test262: 377 de modificadores** saltadas como host (Node 22): medirlas con Node ≥ 23 aunque fallen | *est.* 0,5 días | B | información | Node | con 1.9 |
 | 6.6 | **Diferencial `u`/`v` contra V8 en ejecución** (no solo compilación): `differential-v8` usa 4.000 patrones; añadir sujetos con astrales, sustitutos y LS/PS en modo `u` | *est.* 1-2 días | B | corrección del DFA en code point | — | 1.0.0 |
