@@ -41,6 +41,7 @@ const program = @import("program.zig");
 const Program = program.Program;
 const Inst = program.Inst;
 const shiftand = @import("shiftand.zig");
+const teddy = @import("teddy.zig");
 
 pub const Prefilter = struct {
     /// Every match starts at text position 0.
@@ -54,6 +55,7 @@ pub const Prefilter = struct {
         shift_and: shiftand.ShiftAnd,
         first: First,
         inner: Inner,
+        teddy: *const teddy.Teddy,
     };
 
     pub fn deinit(self: Prefilter, gpa: Allocator) void {
@@ -63,13 +65,20 @@ pub const Prefilter = struct {
                 gpa.free(l.utf16);
             },
             .shift_and => |sa| sa.deinit(gpa),
+            .teddy => |td| gpa.destroy(td),
             else => {},
         }
     }
 };
 
-/// The whole pattern as the subject's units.
-pub const Literal = struct { utf8: []const u8, utf16: []const u16 };
+/// The whole pattern as the subject's units, with precomputed rarest-pair
+/// indices for SIMD `findLiteralPair`.
+pub const Literal = struct {
+    utf8: []const u8,
+    utf16: []const u16,
+    rare8: [2]usize = .{ 0, 0 },
+    rare16: [2]usize = .{ 0, 0 },
+};
 
 /// `C+` (`min` 1) or `C*` (`min` 0) over an ASCII class, greedy.
 pub const ClassRun = struct {
@@ -102,6 +111,9 @@ pub const First = struct {
     single8: ?u8,
     /// The only possible UTF-16 unit, when there is one and it is below 256.
     single16: ?u8,
+    /// When 2 or 3 WTF-8 bytes are possible, stored here for SIMD memchr2/3.
+    small8: [3]u8 = .{ 0, 0, 0 },
+    small8_len: u8 = 0,
 };
 
 /// The prefilter for `prog`, compiled from `root`.
@@ -114,6 +126,12 @@ pub fn analyze(gpa: Allocator, root: *const hir.Node, prog: *const Program) Allo
     } else if (try shiftand.of(gpa, prog)) |sa| {
         pf.kind = .{ .shift_and = sa };
     } else {
+        if (!pf.anchored) if (teddy.of(root)) |td| {
+            const owned = try gpa.create(teddy.Teddy);
+            owned.* = td;
+            pf.kind = .{ .teddy = owned };
+            return pf;
+        };
         const first = firstOf(prog);
         // A single first byte is already a memchr at every start; B would
         // search for a more common byte (`(Mr|Mrs|Miss)\.? ([A-Z]...` would
@@ -138,21 +156,22 @@ pub fn analyze(gpa: Allocator, root: *const hir.Node, prog: *const Program) Allo
 pub fn wantsDfa(pf: *const Prefilter) bool {
     return switch (pf.kind) {
         .literal, .class_run, .shift_and => false,
-        .first, .inner, .none => true,
+        .first, .inner, .teddy, .none => true,
     };
 }
 
-/// The skip the DFA uses in its unanchored start state: `inner` always;
-/// `first` only when it admits few units (at most `selective_first` bytes
-/// of 256 in WTF-8, no unit from 256 up in UTF-16), since on a text where
-/// most units can start a match it only adds a test per position.
-pub const DfaSkip = enum { none, first, inner };
+/// The skip the DFA uses in its unanchored start state: `inner` and `teddy`
+/// always; `first` only when it admits few units (at most `selective_first`
+/// bytes of 256 in WTF-8, no unit from 256 up in UTF-16), since on a text
+/// where most units can start a match it only adds a test per position.
+pub const DfaSkip = enum { none, first, inner, teddy };
 
 pub const selective_first = 32;
 
 pub fn dfaSkip(pf: *const Prefilter) DfaSkip {
     return switch (pf.kind) {
         .inner => .inner,
+        .teddy => .teddy,
         .first => |*f| blk: {
             var n: usize = 0;
             for (f.utf8) |b| n += @intFromBool(b);
@@ -190,7 +209,13 @@ fn literalOf(gpa: Allocator, root: *const hir.Node) Allocator.Error!?Literal {
         try utf8.appendSlice(gpa, buf[0..n]);
         w.* = @intCast(u.value);
     }
-    return .{ .utf8 = try utf8.toOwnedSlice(gpa), .utf16 = utf16 };
+    const out8 = try utf8.toOwnedSlice(gpa);
+    return .{
+        .utf8 = out8,
+        .utf16 = utf16,
+        .rare8 = rarePair(u8, out8),
+        .rare16 = rarePair(u16, utf16),
+    };
 }
 
 fn classRunOf(root: *const hir.Node) ?ClassRun {
@@ -257,7 +282,18 @@ fn firstOfWith(prog: *const Program, comptime scan: usize) ?First {
     var f: First = .{ .utf8 = undefined, .utf16 = undefined, .high = high, .single8 = null, .single16 = null };
     expand(utf8, &f.utf8);
     expand(utf16, &f.utf16);
-    if (utf8.count() == 1) f.single8 = @intCast(utf8.findFirstSet().?);
+    const cnt8 = utf8.count();
+    if (cnt8 == 1) {
+        f.single8 = @intCast(utf8.findFirstSet().?);
+    } else if (cnt8 == 2 or cnt8 == 3) {
+        var it = utf8.iterator(.{});
+        var k: u8 = 0;
+        while (it.next()) |b| {
+            f.small8[k] = @intCast(b);
+            k += 1;
+        }
+        f.small8_len = k;
+    }
     if (utf16.count() == 1 and !high) f.single16 = @intCast(utf16.findFirstSet().?);
     return f;
 }
@@ -489,50 +525,187 @@ fn mark(utf8: *Bits, utf16: *Bits, high: *bool, lo: u32, hi: u32) void {
     if (hi >= 0x100) high.* = true;
 }
 
+/// English/source-code byte frequency ranks (0 = rarest, 255 = most common),
+/// used to pick the 2 rarest bytes in a literal needle for SIMD pairwise search.
+const byte_freq: [256]u8 = blk: {
+    var t: [256]u8 = @splat(40);
+    // Common ASCII letters (frequency-ordered, space highest).
+    t[' '] = 255;
+    t['e'] = 250;
+    t['t'] = 245;
+    t['a'] = 242;
+    t['o'] = 239;
+    t['i'] = 236;
+    t['n'] = 234;
+    t['s'] = 231;
+    t['r'] = 228;
+    t['h'] = 222;
+    t['l'] = 215;
+    t['d'] = 210;
+    t['c'] = 205;
+    t['u'] = 200;
+    t['m'] = 195;
+    t['f'] = 190;
+    t['p'] = 185;
+    t['g'] = 180;
+    t['w'] = 175;
+    t['y'] = 170;
+    t['b'] = 165;
+    t['v'] = 155;
+    t['k'] = 145;
+    t['x'] = 130;
+    t['j'] = 120;
+    t['q'] = 115;
+    t['z'] = 110;
+    // Common punctuation and digits.
+    t['\n'] = 225;
+    t['\r'] = 212;
+    t['\t'] = 198;
+    t['.'] = 192;
+    t[','] = 188;
+    t['-'] = 182;
+    t['_'] = 178;
+    t['/'] = 172;
+    t[':'] = 168;
+    t['"'] = 162;
+    t['\''] = 160;
+    t['('] = 158;
+    t[')'] = 158;
+    for ('0'..'9' + 1) |d| t[d] = 150;
+    for ('A'..'Z' + 1) |u| t[u] = 135;
+    t['E'] = 148;
+    t['T'] = 146;
+    t['A'] = 144;
+    t['S'] = 142;
+    t['I'] = 140;
+    t['M'] = 138;
+    t['D'] = 128;
+    t['Q'] = 90;
+    t['X'] = 92;
+    t['Z'] = 88;
+    break :blk t;
+};
+
+inline fn unitFreq(comptime Unit: type, u: Unit) u8 {
+    if (Unit == u8) return byte_freq[u];
+    return if (u < 256) byte_freq[@intCast(u)] else 20;
+}
+
+/// Choose two distinct indices `(r1, r2)` in `needle` with the lowest expected
+/// frequency in text. Returns `.{ 0, 0 }` when `needle.len < 2`.
+pub fn rarePair(comptime Unit: type, needle: []const Unit) [2]usize {
+    if (needle.len < 2) return .{ 0, 0 };
+    var r1: usize = 0;
+    var f1: u8 = unitFreq(Unit, needle[0]);
+    for (needle[1..], 1..) |u, idx| {
+        const f = unitFreq(Unit, u);
+        if (f < f1) {
+            f1 = f;
+            r1 = idx;
+        }
+    }
+    // Second rarest, distinct from `r1` (prefer a different unit value if possible,
+    // and furthest from `r1` on ties to minimize false-positive overlap).
+    var r2: usize = if (r1 == 0) needle.len - 1 else 0;
+    var f2: u16 = @as(u16, unitFreq(Unit, needle[r2])) + (if (needle[r2] == needle[r1]) @as(u16, 256) else 0);
+    for (needle, 0..) |u, idx| {
+        if (idx == r1) continue;
+        const f: u16 = @as(u16, unitFreq(Unit, u)) + (if (u == needle[r1]) @as(u16, 256) else 0);
+        if (f < f2) {
+            f2 = f;
+            r2 = idx;
+        }
+    }
+    return if (r1 < r2) .{ r1, r2 } else .{ r2, r1 };
+}
+
 /// The literal fast path's search: the first occurrence of `needle` in
 /// `haystack` at `start` or after, with `std.mem.indexOfPos`'s contract.
-/// A needle of 2+ units runs a SIMD pairwise search (memchr::memmem's
-/// scheme, with the needle's first and last units as the pair): W units at
-/// a time are compared with both, the masks are ANDed and each candidate is
-/// verified. W is the target's suggested vector length, chosen at compile
-/// time; a target without one keeps `std.mem.indexOfPos` (scalar
-/// Boyer-Moore-Horspool, which it replaces: ~0.9 GB/s against ~15-20 GB/s
-/// on AVX2 for "hello" and "Darcy").
 pub fn findLiteral(comptime Unit: type, haystack: []const Unit, start: usize, needle: []const Unit) ?usize {
     const w: ?usize = comptime if (std.simd.suggestVectorLength(Unit)) |v| v else null;
     return findLiteralWith(Unit, w, haystack, start, needle);
 }
 
+/// `findLiteral` with precomputed rarest-pair indices (used by `Literal` fast path).
+pub fn findLiteralPair(comptime Unit: type, haystack: []const Unit, start: usize, needle: []const Unit, rare: [2]usize) ?usize {
+    const w: ?usize = comptime if (std.simd.suggestVectorLength(Unit)) |v| v else null;
+    return findLiteralPairWith(Unit, w, haystack, start, needle, rare);
+}
+
 /// `findLiteral` with the vector length given: null is the scalar path
 /// (`std.mem.indexOfPos`), for targets without SIMD and for its test.
 pub fn findLiteralWith(comptime Unit: type, comptime W: ?usize, haystack: []const Unit, start: usize, needle: []const Unit) ?usize {
+    return findLiteralPairWith(Unit, W, haystack, start, needle, rarePair(Unit, needle));
+}
+
+/// 2x-unrolled SIMD pairwise search over the two rarest positions `(r1, r2)`
+/// with a `noinline` tight candidate verifier (no `std.mem.eqlBytes` call
+/// inside the scan loop, eliminating Zig 0.17's extra stack reloads without
+/// regressing dense false-candidate corpora).
+pub fn findLiteralPairWith(comptime Unit: type, comptime W: ?usize, haystack: []const Unit, start: usize, needle: []const Unit, rare: [2]usize) ?usize {
     const n = needle.len;
     if (n == 0) return start; // as std.mem.indexOfPos, even past the end
     if (n == 1) return std.mem.indexOfScalarPos(Unit, haystack, start, needle[0]);
     const w = W orelse return std.mem.indexOfPos(Unit, haystack, start, needle);
     const len = haystack.len;
     if (start > len or n > len - start) return null;
+    const r1 = rare[0];
+    const r2 = rare[1];
     const V = @Vector(w, Unit);
     const Mask = @Int(.unsigned, w);
-    const first: V = @splat(needle[0]);
-    const last: V = @splat(needle[n - 1]);
+    const v1: V = @splat(needle[r1]);
+    const v2: V = @splat(needle[r2]);
+    // Valid candidate starts are in `[start, end)` where `end = len - (n - 1)`.
+    const end = len - (n - 1);
     var i = start;
-    // Candidates i..i+w-1: their first units at i.., their last at i+n-1..;
-    // both loads fit while i + (w + n - 2) < len.
-    while (i + (w + n - 2) < len) : (i += w) {
-        const a: V = haystack[i..][0..w].*;
-        const b: V = haystack[i + n - 1 ..][0..w].*;
-        var m: Mask = @bitCast((a == first) & (b == last));
-        while (m != 0) {
-            const at = i + @ctz(m);
-            if (std.mem.eql(Unit, haystack[at + 1 ..][0 .. n - 2], needle[1 .. n - 1])) return at;
-            m &= m - 1;
+    while (i + 2 * w <= end) : (i += 2 * w) {
+        const a0: V = haystack[i + r1 ..][0..w].*;
+        const b0: V = haystack[i + r2 ..][0..w].*;
+        const m0: Mask = @bitCast((a0 == v1) & (b0 == v2));
+        const a1: V = haystack[i + w + r1 ..][0..w].*;
+        const b1: V = haystack[i + w + r2 ..][0..w].*;
+        const m1: Mask = @bitCast((a1 == v1) & (b1 == v2));
+        if ((m0 | m1) != 0) {
+            @branchHint(.unlikely);
+            if (m0 != 0) if (verifyLiteralMask(Unit, w, haystack, i, needle, m0)) |at| return at;
+            if (m1 != 0) if (verifyLiteralMask(Unit, w, haystack, i + w, needle, m1)) |at| return at;
         }
     }
-    // The tail, fewer than w candidates: scalar.
-    while (i + n <= len) : (i += 1) {
-        if (haystack[i] == needle[0] and haystack[i + n - 1] == needle[n - 1] and
-            std.mem.eql(Unit, haystack[i + 1 ..][0 .. n - 2], needle[1 .. n - 1])) return i;
+    while (i + w <= end) : (i += w) {
+        const a0: V = haystack[i + r1 ..][0..w].*;
+        const b0: V = haystack[i + r2 ..][0..w].*;
+        const m0: Mask = @bitCast((a0 == v1) & (b0 == v2));
+        if (m0 != 0) {
+            @branchHint(.unlikely);
+            if (verifyLiteralMask(Unit, w, haystack, i, needle, m0)) |at| return at;
+        }
+    }
+    // Scalar tail for fewer than `w` remaining candidate starts.
+    const c1 = needle[r1];
+    const c2 = needle[r2];
+    while (i < end) : (i += 1) {
+        if (haystack[i + r1] == c1 and haystack[i + r2] == c2 and eqlUnits(Unit, haystack[i..][0..n], needle)) return i;
+    }
+    return null;
+}
+
+/// Tight unit-slice equality without calling generic `std.mem.eqlBytes`,
+/// keeping both sparse scans and dense-false-candidate loops fast.
+inline fn eqlUnits(comptime Unit: type, a: []const Unit, b: []const Unit) bool {
+    for (a, b) |x, y| {
+        if (x != y) return false;
+    }
+    return true;
+}
+
+noinline fn verifyLiteralMask(comptime Unit: type, comptime W: usize, haystack: []const Unit, base: usize, needle: []const Unit, mask_in: @Int(.unsigned, W)) ?usize {
+    var m = mask_in;
+    const n = needle.len;
+    if (n == 2) return base + @ctz(m);
+    while (m != 0) {
+        const at = base + @ctz(m);
+        if (eqlUnits(Unit, haystack[at..][0..n], needle)) return at;
+        m &= m - 1;
     }
     return null;
 }

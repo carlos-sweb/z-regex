@@ -8,6 +8,7 @@ const CharSet = @import("ir").charset.CharSet;
 const Prefilter = @import("prefilter.zig").Prefilter;
 const DfaSkip = @import("prefilter.zig").DfaSkip;
 const Dfa = @import("dfa.zig").Dfa;
+const OnePass = @import("onepass.zig").OnePass;
 
 pub const Assert = enum {
     /// `^` without `m`: position 0.
@@ -109,8 +110,14 @@ pub const Program = struct {
     dfa: ?*const Dfa = null,
     /// The skip the DFA uses in its start state (`prefilter.dfaSkip`).
     dfa_skip: DfaSkip = .none,
+    /// The One-Pass DFA for capture extraction (`onepass.zig`, Block 1 / B3):
+    /// built for tagged programs with groups (`nslots > 2`) that are strictly
+    /// one-pass within its caps; null otherwise (pass 2 uses `bounded_bt` or
+    /// `pikevm_tagged`).
+    onepass: ?*const OnePass = null,
 
     pub fn deinit(self: Program, gpa: Allocator) void {
+        if (self.onepass) |op| op.deinit(gpa);
         if (self.dfa) |d| d.deinit(gpa);
         self.prefilter.deinit(gpa);
         gpa.free(self.closures);

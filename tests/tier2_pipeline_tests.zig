@@ -369,3 +369,89 @@ test "backtracker: the u16 instance matches like the u8 one (code points, F3c)" 
         }
     }
 }
+
+test "B5: T2 prefilters and BtMeta agree with plain backtracker (WTF-8 & UTF-16)" {
+    const a = std.testing.allocator;
+    const subject = zregex.internal.subject;
+    const cases = [_]struct {
+        pattern: []const u8,
+        expected_pf: std.meta.Tag(zregex.internal.tier2.program.T2Prefilter),
+        subjects: []const []const u8,
+    }{
+        .{
+            .pattern = "(?<=\\$)\\d+",
+            .expected_pf = .lookbehind_literal,
+            .subjects = &.{ "", "$", "$123", "cost $450 and $99", "no dollar 123", "caf\u{E9} $42 \u{1F600} $7" },
+        },
+        .{
+            .pattern = "(?<=aa)9",
+            .expected_pf = .lookbehind_literal,
+            .subjects = &.{ "", "a9", "aa9", "aaa9", "aaaa9xaa9" },
+        },
+        .{
+            .pattern = "<(\\w+)>.*?<\\/\\1>",
+            .expected_pf = .start_literal,
+            .subjects = &.{ "", "<p>hi</p>", "x <div>a <b>b</b></div> y", "<foo>bar</baz>", "\u{E9}<tag>ok</tag>" },
+        },
+        .{
+            .pattern = "\\b(\\w+) \\1\\b",
+            .expected_pf = .word_start_ascii,
+            .subjects = &.{ "", "the the", "no dupes here", "foo bar bar baz", "caf\u{E9} go go!" },
+        },
+        .{
+            .pattern = "(?=.*[a-z])(?=.*[A-Z]).{8,}",
+            .expected_pf = .none,
+            .subjects = &.{ "", "short1A", "alllowercase123", "PassWord99" },
+        },
+        .{
+            .pattern = "^foo(\\w+)\\1",
+            .expected_pf = .anchored,
+            .subjects = &.{ "", "fooabab", "xfooabab", "fooab" },
+        },
+    };
+
+    var scratch = zregex.internal.tier2.matcher.Scratch.init(a);
+    defer scratch.deinit();
+
+    for (cases) |tc| {
+        const c_on = try zregex.internal.compile(a, tc.pattern, .{ .t2_prefilters = true });
+        defer c_on.deinit();
+        const c_off = try zregex.internal.compile(a, tc.pattern, .{ .t2_prefilters = false });
+        defer c_off.deinit();
+
+        try std.testing.expect(c_on.bt_meta.present);
+        try std.testing.expectEqual(tc.expected_pf, std.meta.activeTag(c_on.prefilter));
+        try std.testing.expectEqual(.none, std.meta.activeTag(c_off.prefilter));
+
+        const m_on = Matcher.initCompiled(a, c_on);
+        const m_off = Matcher.initCompiled(a, c_off);
+        const n = m_on.slotCount();
+        var s_on: [8]?usize = undefined;
+        var s_off: [8]?usize = undefined;
+
+        for (tc.subjects) |s8| {
+            const s16 = try subject.utf16FromWtf8(a, s8);
+            defer a.free(s16);
+
+            for ([_]bool{ false, true }) |sticky| {
+                // WTF-8
+                var p8: usize = 0;
+                while (p8 <= s8.len) : (p8 += 1) {
+                    if (!(zregex.internal.subject.Subject{ .wtf8 = s8 }).isPosition(p8)) continue;
+                    const r_on = try m_on.exec(u8, s8, p8, sticky, &scratch, s_on[0..n], .{});
+                    const r_off = try m_off.exec(u8, s8, p8, sticky, &scratch, s_off[0..n], .{});
+                    try std.testing.expectEqual(r_off, r_on);
+                    if (r_on) try std.testing.expectEqualSlices(?usize, s_off[0..n], s_on[0..n]);
+                }
+                // UTF-16
+                var p16: usize = 0;
+                while (p16 <= s16.len) : (p16 += 1) {
+                    const r_on = try m_on.exec(u16, s16, p16, sticky, &scratch, s_on[0..n], .{});
+                    const r_off = try m_off.exec(u16, s16, p16, sticky, &scratch, s_off[0..n], .{});
+                    try std.testing.expectEqual(r_off, r_on);
+                    if (r_on) try std.testing.expectEqualSlices(?usize, s_off[0..n], s_on[0..n]);
+                }
+            }
+        }
+    }
+}

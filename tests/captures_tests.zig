@@ -176,7 +176,9 @@ test "D9: compile and match don't leak on any allocation failure (heap captures)
     defer gpa.free(groups);
     const pattern = try std.fmt.allocPrint(gpa, "(?=(.)){s}\\20", .{groups});
     defer gpa.free(pattern);
-    try testing.checkAllAllocationFailures(gpa, struct {
+    // Disable backing-allocator resizing so failure indices remain deterministic.
+    var backing = testing.FailingAllocator.init(gpa, .{ .resize_fail_index = 0 });
+    try testing.checkAllAllocationFailures(backing.allocator(), struct {
         fn run(a: std.mem.Allocator, p: []const u8) !void {
             var re = try zregex.Regex.compile(a, p);
             defer re.deinit();

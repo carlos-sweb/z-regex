@@ -692,33 +692,48 @@ pub fn CoreFor(comptime Unit: type) type {
             // overflowed: a panic in safe builds; found by differential-v8.)
             if (cap_end < cap_start) return .{ .matched = true, .end_pos = pos };
             const cap_len = cap_end - cap_start;
+            if (!case_insensitive) {
+                if (pos + cap_len > self.input.len) return .{ .matched = false, .end_pos = pos };
+                // Fast inline path for ASCII / non-surrogate units: avoids
+                // `Subject.decodeAt` per unit on the common case (`<(\w+)>`,
+                // `\b(\w+) \1\b`), falling back to full decoding for any
+                // non-single unit.
+                var cap_pos = cap_start;
+                var cur_pos = pos;
+                while (cap_pos < cap_end) {
+                    const ca = self.input[cap_pos];
+                    if (isSingle(ca)) {
+                        if (self.input[cur_pos] != ca) return .{ .matched = false, .end_pos = pos };
+                        cap_pos += 1;
+                        cur_pos += 1;
+                        continue;
+                    }
+                    const a = self.subject().decodeAt(.code_unit, cap_pos).?;
+                    const b = self.subject().decodeAt(.code_unit, cur_pos) orelse return .{ .matched = false, .end_pos = pos };
+                    if (a.value != b.value or a.invalid != b.invalid or a.pos - cap_pos != b.pos - cur_pos) {
+                        return .{ .matched = false, .end_pos = pos };
+                    }
+                    cap_pos = a.pos;
+                    cur_pos = b.pos;
+                }
+                return .{ .matched = true, .end_pos = cur_pos };
+            }
 
-            // Compare character by character: equal values that take the same
-            // number of units (so an ill-formed byte never equals a code point
-            // with its value). With `i`, equal under ECMA-262's Canonicalize
-            // (F5b: `casefold`, the tables the lowering folds with), one
-            // character of the pattern's mode at a time (a code point with
-            // `u`/`v`, so an astral one canonicalizes whole).
-            const decode_mode: Mode = if (case_insensitive) self.mode else .code_unit;
+            // Case-insensitive: compare character by character under ECMA-262's
+            // Canonicalize (F5b: `casefold`, the tables the lowering folds with),
+            // one character of the pattern's mode at a time.
             const fold_mode: casefold.FoldMode = if (self.mode == .code_point) .unicode else .legacy;
             var cap_pos = cap_start;
             var cur_pos = pos;
             while (cap_pos < cap_end) {
-                const a = self.subject().decodeAt(decode_mode, cap_pos).?;
-                const b = self.subject().decodeAt(decode_mode, cur_pos) orelse return .{ .matched = false, .end_pos = pos };
-                const eq = if (case_insensitive)
-                    casefold.canonicalize(a.value, fold_mode) == casefold.canonicalize(b.value, fold_mode)
-                else
-                    a.value == b.value;
-                // Under `i`, equal characters may take different lengths (k
-                // and the Kelvin sign in WTF-8); an ill-formed byte still
-                // never equals a code point (`invalid`).
-                const same_len = case_insensitive or a.pos - cap_pos == b.pos - cur_pos;
-                if (!eq or a.invalid != b.invalid or !same_len) return .{ .matched = false, .end_pos = pos };
+                const a = self.subject().decodeAt(self.mode, cap_pos).?;
+                const b = self.subject().decodeAt(self.mode, cur_pos) orelse return .{ .matched = false, .end_pos = pos };
+                if (a.invalid != b.invalid or casefold.canonicalize(a.value, fold_mode) != casefold.canonicalize(b.value, fold_mode)) {
+                    return .{ .matched = false, .end_pos = pos };
+                }
                 cap_pos = a.pos;
                 cur_pos = b.pos;
             }
-            _ = cap_len;
 
             return .{ .matched = true, .end_pos = cur_pos };
         }

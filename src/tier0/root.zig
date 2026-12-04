@@ -14,7 +14,10 @@ pub const pikevm = @import("pikevm.zig");
 pub const pikevm_tagged = @import("pikevm_tagged.zig");
 pub const prefilter = @import("prefilter.zig");
 pub const shiftand = @import("shiftand.zig");
+pub const teddy = @import("teddy.zig");
 pub const dfa = @import("dfa.zig");
+pub const onepass = @import("onepass.zig");
+pub const bounded_bt = @import("bounded_bt.zig");
 
 pub const Program = program.Program;
 pub const Ineligible = compile_mod.Ineligible;
@@ -35,5 +38,8 @@ test {
     _ = pikevm_tagged;
     _ = prefilter;
     _ = shiftand;
+    _ = teddy;
     _ = dfa;
+    _ = onepass;
+    _ = bounded_bt;
 }

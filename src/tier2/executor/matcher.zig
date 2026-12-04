@@ -123,6 +123,9 @@ pub const Matcher = struct {
     /// LookLinear's sites and programs (`CompileResult.linear`, F6a).
     linear: []const program_mod.LinearSite = &.{},
     linear_programs: []const @import("tier0").Program = &.{},
+    /// Pre-resolved side-tables and start-position prefilter (B5).
+    bt_meta: program_mod.BtMeta = .{},
+    prefilter: program_mod.T2Prefilter = .none,
 
     const Self = @This();
 
@@ -171,6 +174,8 @@ pub const Matcher = struct {
             .word_fold = compiled.word_fold,
             .linear = compiled.linear,
             .linear_programs = compiled.linear_programs,
+            .bt_meta = compiled.bt_meta,
+            .prefilter = compiled.prefilter,
         };
     }
 
@@ -207,12 +212,21 @@ pub const Matcher = struct {
         b.core.word_fold = self.word_fold;
         b.linear = self.linear;
         b.programs = self.linear_programs;
+        b.star_splits = self.bt_meta.star_splits;
+        b.look_ends = self.bt_meta.look_ends;
+        b.has_meta = self.bt_meta.present;
         defer b.releaseScratch(scratch);
         var pos = index;
-        while (pos <= input.len) : (pos = subject.advanceIndex(self.mode, pos)) {
-            if (pos != index) b.reset();
+        var tried = false;
+        while (pos <= input.len) {
+            if (!sticky) {
+                pos = self.prefilter.next(Unit, input, pos) orelse break;
+            }
+            if (tried) b.reset();
+            tried = true;
             if (try b.run(0, pos)) |end| return fill(slots, pos, end, b.captureSlice()[0..self.capture_slots]);
             if (sticky) break;
+            pos = subject.advanceIndex(self.mode, pos);
         }
         return false;
     }

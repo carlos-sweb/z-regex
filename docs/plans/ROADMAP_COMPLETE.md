@@ -12,7 +12,7 @@
 
 **Reglas de diseño** (no se discuten aquí):
 - **Linealidad** en T0/T1.
-- **Sin JIT de backtracking.**
+- **JIT evaluable caso por caso** (restricción previa retirada tras >6 meses en producción y 99,x % de conformidad): solo se adopta donde la relación coste/beneficio sea clara frente a mejoras algorítmicas o SIMD.
 - **ECMA-262 como referencia;** V8 como oráculo práctico.
 - **El freeze** (desde v0.7.0): toda sintaxis válida no implementada es `UnsupportedFeature`. Una versión posterior solo quita casos de error, nunca añade.
 
@@ -76,8 +76,8 @@ Cifras de `docs/BENCHMARKS.md` (v0.8.0, `execAt`, mejor de 10 rondas) salvo que 
 | 2.10 | **Literales frente a Rust:** 1,43-1,48× por detrás (`hello`, `Darcy`). memchr de byte raro (tabla de frecuencias) y ancho de vector elegido en ejecución | *est.* 1 semana | M (portabilidad, layout) | uso: búsqueda de literales | — | 1.x |
 | 2.11 | **`[a-z]+` en entrada corta:** 0,89-0,94× de 0.7.1, +1,05 % de instrucciones (~3 por llamada: la comprobación del DFA en el despacho) | *est.* 1 día | B | uso bajo | — | 1.x |
 | 2.12 | **D: despacho optimizado** (informe original de T0): descartado por riesgo de layout (T0-A.md) | *est.* 1 semana | A (layout) | bajo tras A | — | **nunca** salvo que un perfil lo pida |
-| 2.13 | **JIT del DFA** (código nativo desde las tablas): no rompe la linealidad, porque un DFA compilado sigue siendo un DFA | *est.* 2-3 meses (x86_64 y aarch64, W^X, tamaño) | A (seguridad de memoria ejecutable, portabilidad, mantenimiento) | uso: ~2-3× en bucles de DFA (*est.*, por analogía con motores con JIT) | — | fase propia (no recomendada: el DFA ya empata o gana a V8 en T0 sin grupos) |
-| 2.14 | **JIT de backtracking** | — | — | — | — | **nunca**: es la decisión de diseño (V8/PCRE2 JIT); sin linealidad y con superficie de ataque |
+| 2.13 | **JIT de T0/DFA** (código nativo desde tablas DFA o compilación directa de autómatas): conserva la linealidad de T0/T1 | *est.* 2-3 meses (x86_64 y aarch64, W^X, tamaño) | A (seguridad de memoria ejecutable, portabilidad, mantenimiento) | uso: a evaluar coste/beneficio frente a Rust `regex` (One-Pass DFA, SIMD, byte-DFA) | — | fase propia (sujeta a evaluación coste/beneficio) |
+| 2.14 | **JIT de T2 (backtracker)** (compilación de bytecode T2 a código nativo con pila explícita y presupuesto `max_steps`): fuera del alcance de Rust `regex`, pero cubre la brecha 6-63× frente a V8/PCRE2 JIT en patrones T2 | *est.* 4-6 semanas (tras prefiltros T2 y limpieza de bytecode) | A (W^X, portabilidad, superficie de ataque, mantenimiento) | uso: 3-6× adicional en T2 sobre un intérprete optimizado | 2.15-2.17 | fase propia (sujeta a evaluación coste/beneficio) |
 | 2.15 | **T2: prefiltro para lookbehind.** `(?<=\$)\d+` va 14× detrás de V8 y 61× de PCRE2 JIT: el cuerpo hacia atrás corre en todas las posiciones. Saltar a las posiciones tras un `$` (memchr) | *est.* 2-3 días | B | uso: lookbehind con literal | — | 1.x |
 | 2.16 | **T2: LookLinear hacia atrás** (delegar cuerpos de lookbehind al VM hacia atrás; E1 lo dejó a 1.x) | *est.* 1-2 semanas | M | uso: lookbehind complejo | VM inverso | 1.x |
 | 2.17 | **T2: backreferences** (`<(\w+)>.*?<\/\1>` 6,5× detrás de V8; `\b(\w+) \1\b` 14×): prefiltros de literal y memo por posición | *est.* 1-2 semanas | M | uso: HTML y duplicados | — | 1.x |
@@ -253,6 +253,6 @@ Lo de 3 meses, más:
 4. **Conjuntos de patrones** (8.4) si un consumidor los pide; si no, **DFA por bytes para T1** (2.7).
 5. **Modificadores** (1.9), si se levanta la decisión: la infraestructura ya existe.
 
-No haría:
-- **el JIT del DFA** (2.13), salvo un consumidor con requisitos de rendimiento extremos;
+No haría (sin justificación coste/beneficio clara):
+- **JIT de T0/DFA** (2.13) antes de cerrar las mejoras algorítmicas/SIMD frente a Rust `regex` (One-Pass DFA, prefiltros, byte-DFA);
 - **compartir las instancias del ejecutor** (3.2), sin un consumidor que pida tamaño.

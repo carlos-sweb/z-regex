@@ -74,6 +74,13 @@ const word = @import("ir").word;
 pub const max_states = 1024;
 pub const max_cells = 32768;
 
+/// Direct lookup range for 2-byte UTF-8 code points ([0x80, 0x800): Latin-1,
+/// Latin Extended, Greek, Cyrillic, Hebrew, Arabic). Eliminates binary search
+/// over `cuts` on every non-ASCII BMP-low character in code-point DFAs.
+const bmp_low_start: u32 = 0x80;
+const bmp_low_end: u32 = 0x800;
+const bmp_low_len: usize = bmp_low_end - bmp_low_start;
+
 pub const Dfa = struct {
     /// Interval starts (`cuts[0]` is 0); interval k is `[cuts[k], cuts[k+1])`.
     cuts: []const u32,
@@ -81,6 +88,9 @@ pub const Dfa = struct {
     valid: []const u32,
     bad: []const u32,
     ascii: [128]u32,
+    /// Direct class lookup for valid code points in `[0x80, 0x800)`. Empty for
+    /// code-unit DFAs or tiny cut tables.
+    bmp_low: []const u16 = &.{},
     nclass: u32,
     /// The mode the alphabet decodes in (`u`/`v`: code points, A phase 3).
     mode: Mode = .code_unit,
@@ -107,6 +117,7 @@ pub const Dfa = struct {
 
     pub fn deinit(self: *const Dfa, gpa: Allocator) void {
         if (self.ctx) |c| c.deinit(gpa);
+        if (self.bmp_low.len != 0) gpa.free(self.bmp_low);
         gpa.free(self.cuts);
         gpa.free(self.valid);
         gpa.free(self.bad);
@@ -116,7 +127,10 @@ pub const Dfa = struct {
     }
 
     pub inline fn classOf(self: *const Dfa, d: Decoded) u32 {
-        if (!d.invalid and d.value < 128) return self.ascii[d.value];
+        if (!d.invalid) {
+            if (d.value < 0x80) return self.ascii[d.value];
+            if (d.value < bmp_low_end and self.bmp_low.len != 0) return self.bmp_low[d.value - bmp_low_start];
+        }
         return self.classOfSlow(d.value, d.invalid);
     }
 
@@ -152,7 +166,7 @@ pub const Dfa = struct {
     /// read in place: `decodeAt` tries `midOf` and `seqAt`. A lead byte at
     /// `pos` is never a `b+2` (that one is a continuation byte), and every
     /// other byte goes the general way.
-    inline fn decodeFwd(mode: Mode, comptime Unit: type, input: []const Unit, pos: usize) Decoded {
+    pub inline fn decodeFwd(mode: Mode, comptime Unit: type, input: []const Unit, pos: usize) Decoded {
         if (Unit == u8) {
             const b0 = input[pos];
             const n = input.len - pos;
@@ -518,6 +532,8 @@ pub fn build(gpa: Allocator, prog: *const Program, mode: Mode) Allocator.Error!?
     errdefer gpa.free(ft);
     const rt = try gpa.alloc(u32, rn_states * nclass);
     errdefer gpa.free(rt);
+    const bmp_low = try buildBmpLow(gpa, out_cuts, out_valid, mode, nclass);
+    errdefer if (bmp_low.len != 0) gpa.free(bmp_low);
 
     const forder = try a.alloc(u32, fn_states);
     const fnew = try a.alloc(u32, fn_states);
@@ -568,6 +584,7 @@ pub fn build(gpa: Allocator, prog: *const Program, mode: Mode) Allocator.Error!?
         .valid = out_valid,
         .bad = out_bad,
         .ascii = undefined,
+        .bmp_low = bmp_low,
         .mode = mode,
         .nclass = nclass,
         .ft = ft,
@@ -582,6 +599,33 @@ pub fn build(gpa: Allocator, prog: *const Program, mode: Mode) Allocator.Error!?
     };
     for (0..128) |v| d.ascii[v] = d.classOfSlow(@intCast(v), false);
     return d;
+}
+
+/// Builds the direct lookup table for valid code points in `[0x80, 0x800)` in
+/// one linear sweep over `cuts`. Built only for code-point DFAs with non-ASCII
+/// cuts above a tiny threshold (`cuts.len > 4`).
+pub fn buildBmpLow(gpa: Allocator, cuts: []const u32, valid: []const u32, mode: Mode, nclass: u32) Allocator.Error![]const u16 {
+    if (mode != .code_point or nclass > std.math.maxInt(u16) or cuts.len <= 4 or cuts[cuts.len - 1] < bmp_low_start) {
+        return &.{};
+    }
+    const table = try gpa.alloc(u16, bmp_low_len);
+    var lo: usize = 0;
+    var hi: usize = cuts.len;
+    while (hi - lo > 1) {
+        const mid = (lo + hi) / 2;
+        if (cuts[mid] <= bmp_low_start) lo = mid else hi = mid;
+    }
+    var idx = lo;
+    var cp: u32 = bmp_low_start;
+    while (cp < bmp_low_end) {
+        const next_cut = if (idx + 1 < cuts.len) cuts[idx + 1] else bmp_low_end;
+        const end = @min(next_cut, bmp_low_end);
+        const cls: u16 = @intCast(valid[idx]);
+        @memset(table[cp - bmp_low_start .. end - bmp_low_start], cls);
+        cp = end;
+        if (idx + 1 < cuts.len and cuts[idx + 1] == cp) idx += 1;
+    }
+    return table;
 }
 
 // ------------------------------------------------------------ assertions
@@ -958,6 +1002,8 @@ fn buildCtx(
     errdefer gpa.free(ft);
     const rt = try gpa.alloc(u32, rn_states * rcol);
     errdefer gpa.free(rt);
+    const bmp_low = try buildBmpLow(gpa, out_cuts, out_valid, mode, nclass);
+    errdefer if (bmp_low.len != 0) gpa.free(bmp_low);
 
     // The four unanchored starts were interned first: ids 1 to 4 already.
     @memset(ft[0..fcol], 0);
@@ -981,6 +1027,7 @@ fn buildCtx(
         .valid = out_valid,
         .bad = out_bad,
         .ascii = undefined,
+        .bmp_low = bmp_low,
         .mode = mode,
         .nclass = nclass,
         .ft = &.{},
@@ -1514,4 +1561,42 @@ test "decodeFwd: decodeAt at every position of odd WTF-8" {
             }
         }
     }
+}
+
+test "bmp_low: matches classOfSlow across [0, 0x1000) for plain and Ctx code-point DFAs" {
+    const greek_and_latin = setNode(&.{
+        .{ .lo = 'A', .hi = 'Z' },
+        .{ .lo = 0xC0, .hi = 0xD6 },
+        .{ .lo = 0xD8, .hi = 0xF6 },
+        .{ .lo = 0x370, .hi = 0x373 },
+        .{ .lo = 0x391, .hi = 0x3A9 },
+        .{ .lo = 0x3B1, .hi = 0x3C9 },
+        .{ .lo = 0x7FF, .hi = 0x805 },
+    });
+    const run = rep(&greek_and_latin, 1, null);
+    const wb: hir.Node = .{ .assert = .word_boundary };
+    const ctx_pat: hir.Node = .{ .seq = &.{ &wb, &run, &wb } };
+    const ascii_only = lit("hello");
+
+    // Plain code-point DFA and Ctx code-point DFA both populate `bmp_low`.
+    for ([_]*const hir.Node{ &run, &ctx_pat }) |root| {
+        const p = try compile_mod.compileWith(testing.allocator, root, .{ .code_point = true });
+        defer p.deinit(testing.allocator);
+        const d = p.dfa.?;
+        try testing.expectEqual(bmp_low_len, d.bmp_low.len);
+        for (0..0x1000) |v| {
+            const c: u32 = @intCast(v);
+            try testing.expectEqual(d.classOfSlow(c, false), d.classOf(.{ .value = c, .pos = 0, .invalid = false }));
+            try testing.expectEqual(d.classOfSlow(c, true), d.classOf(.{ .value = c, .pos = 0, .invalid = true }));
+        }
+    }
+
+    // Code-unit DFA and ASCII-only code-point DFA do not allocate `bmp_low`.
+    const cu = try Built.init(&run);
+    defer cu.deinit();
+    try testing.expectEqual(@as(usize, 0), cu.dfa.?.bmp_low.len);
+
+    const cp_ascii = try compile_mod.compileWith(testing.allocator, &ascii_only, .{ .code_point = true });
+    defer cp_ascii.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), cp_ascii.dfa.?.bmp_low.len);
 }

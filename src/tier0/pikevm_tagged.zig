@@ -15,6 +15,7 @@ const Mode = subject_mod.Mode;
 const program = @import("program.zig");
 const Program = program.Program;
 const pikevm = @import("pikevm.zig");
+const bounded_bt = @import("bounded_bt.zig");
 const VmScratch = pikevm.VmScratch;
 const List = pikevm.List;
 const ExecError = pikevm.ExecError;
@@ -51,14 +52,28 @@ pub fn execTagged(prog: *const Program, comptime Unit: type, input: []const Unit
 }
 
 /// D5's two passes: `exec` (prefilters, no captures) finds `[s, e]`; when
-/// the program has groups, `execTagged` runs anchored at `s` and stops at
-/// `e`. A second pass that doesn't end at `e` is `error.TwoPassMismatch`.
+/// the program has groups, pass 2 fills captures over `[s, e]` via:
+/// 1. `OnePass` DFA (zero scratch, strict `O(e - s)`), when available;
+/// 2. `bounded_bt` (1-bit visited bitset, strict `O((e - s + 1) * insts)`),
+///    when the span fits in its bitset cap;
+/// 3. `execTagged` (tagged Pike VM), unbounded linear fallback.
+/// A second pass that doesn't end at `e` is `error.TwoPassMismatch`.
 pub fn execCaptures(prog: *const Program, comptime Unit: type, input: []const Unit, mode: Mode, index: usize, sticky: bool, scratch: *VmScratch, slots: []?usize) CaptureError!bool {
     if (slots.len < prog.nslots) return error.SlotsTooSmall;
     if (!try pikevm.exec(prog, Unit, input, mode, index, sticky, scratch, slots[0..2])) return false;
     if (prog.nslots == 2) return true;
     const s = slots[0].?;
     const e = slots[1].?;
+    if (prog.onepass) |op| if (op.mode == mode) {
+        if (!op.exec(prog, Unit, input, s, e, slots)) return error.TwoPassMismatch;
+        if (slots[0] != s or slots[1] != e) return error.TwoPassMismatch;
+        return true;
+    };
+    if (bounded_bt.fits(prog, s, e)) {
+        if (!try bounded_bt.exec(prog, Unit, input, mode, s, e, scratch, slots)) return error.TwoPassMismatch;
+        if (slots[0] != s or slots[1] != e) return error.TwoPassMismatch;
+        return true;
+    }
     if (!try execTagged(prog, Unit, input, mode, s, true, e, scratch, slots)) return error.TwoPassMismatch;
     if (slots[0] != s or slots[1] != e) return error.TwoPassMismatch;
     return true;
@@ -358,10 +373,14 @@ test "tagged: a warm scratch allocates nothing" {
     var scratch: VmScratch = .init(failing.allocator());
     defer scratch.deinit();
     var slots: [4]?usize = undefined;
+    // One-Pass DFA + DFA pass 1: allocates nothing even on a cold scratch.
     _ = try execCaptures(&p, u8, "xabab", .code_unit, 0, false, &scratch, &slots);
+    try testing.expectEqual(@as(usize, 0), failing.allocations);
+    // Tagged VM path (`execTagged`): warms once, then allocates nothing.
+    _ = try execTagged(&p, u8, "xabab", .code_unit, 0, false, null, &scratch, &slots);
     const warm = failing.allocations;
     try testing.expect(warm > 0);
-    for (0..5) |i| _ = try execCaptures(&p, u8, "xababba", .code_unit, i, false, &scratch, &slots);
+    for (0..5) |i| _ = try execTagged(&p, u8, "xababba", .code_unit, i, false, null, &scratch, &slots);
     try testing.expectEqual(warm, failing.allocations);
 }
 

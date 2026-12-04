@@ -34,10 +34,13 @@ const Budget = @import("utils").budget.Budget;
 const program = @import("program.zig");
 const Program = program.Program;
 const prefilter = @import("prefilter.zig");
+const teddy = @import("teddy.zig");
 const dfa_mod = @import("dfa.zig");
 /// The tagged VM's undo frames (its code is in pikevm_tagged.zig; its
 /// buffers live in `VmScratch`, shared with this VM).
 const Frame = @import("pikevm_tagged.zig").Frame;
+/// The bounded backtracker's explicit stack frames (`bounded_bt.zig`).
+const BtFrame = @import("bounded_bt.zig").BtFrame;
 
 pub const ExecError = Allocator.Error || error{ InvalidIndex, SlotsTooSmall };
 
@@ -102,6 +105,10 @@ pub const VmScratch = struct {
     curr: []usize = &.{},
     frames: []Frame = &.{},
     row_cells: usize = 0,
+    /// The bounded backtracker's (`ensureBoundedBt`): 1-bit visited matrix
+    /// and explicit choice/restore stack, reused across executions.
+    bt_visited: []u64 = &.{},
+    bt_stack: std.ArrayListUnmanaged(BtFrame) = .empty,
 
     pub fn init(gpa: Allocator) VmScratch {
         return .{ .gpa = gpa };
@@ -122,6 +129,8 @@ pub const VmScratch = struct {
         self.gpa.free(self.stack);
         self.gpa.free(self.curr);
         self.gpa.free(self.frames);
+        self.gpa.free(self.bt_visited);
+        self.bt_stack.deinit(self.gpa);
     }
 
     /// Grows the buffers to `n` pcs (all or nothing).
@@ -189,6 +198,21 @@ pub const VmScratch = struct {
             self.frames = f;
         }
     }
+
+    /// Grows the bounded backtracker's visited bitset (`words` u64s) and,
+    /// when `curr_slots > 0` (>32 capture slots), `curr`.
+    pub fn ensureBoundedBt(self: *VmScratch, words: usize, curr_slots: usize) Allocator.Error!void {
+        if (words > self.bt_visited.len) {
+            const v = try self.gpa.alloc(u64, words);
+            self.gpa.free(self.bt_visited);
+            self.bt_visited = v;
+        }
+        if (curr_slots > self.curr.len) {
+            const c = try self.gpa.alloc(usize, curr_slots);
+            self.gpa.free(self.curr);
+            self.curr = c;
+        }
+    }
 };
 
 /// Search `input` from `index` (only at `index` when `sticky`) for the
@@ -208,10 +232,10 @@ pub fn exec(prog: *const Program, comptime Unit: type, input: []const Unit, mode
     if (anchored and index > 0) return false;
     // The fast paths never touch `scratch` (prefilter.zig's invariant).
     const found = if (use_pf) switch (pf.kind) {
-        .literal => |l| literalSearch(Unit, input, if (Unit == u8) l.utf8 else l.utf16, index, sticky),
+        .literal => |l| literalSearch(Unit, input, if (Unit == u8) l.utf8 else l.utf16, if (Unit == u8) l.rare8 else l.rare16, index, sticky),
         .class_run => |*c| classRun(Unit, input, c, index, sticky),
         .shift_and => |*sa| sa.find(Unit, input, index, sticky),
-        .first, .inner, .none => null,
+        .first, .inner, .teddy, .none => null,
     } else null;
     const result = found orelse blk: {
         if (use_pf and (pf.kind == .literal or pf.kind == .class_run or pf.kind == .shift_and)) break :blk null;
@@ -225,6 +249,7 @@ pub fn exec(prog: *const Program, comptime Unit: type, input: []const Unit, mode
         if (use_pf) switch (pf.kind) {
             .first => |*f| break :blk vm.search(index, at_index, FirstSkip{ .f = f }, scratch),
             .inner => |*n| break :blk vm.search(index, at_index, InnerSkip{ .n = n }, scratch),
+            .teddy => |td| break :blk vm.search(index, at_index, TeddySkip{ .t = td }, scratch),
             else => {},
         };
         break :blk vm.search(index, at_index, NoSkip{}, scratch);
@@ -243,6 +268,7 @@ noinline fn dfaSearch(prog: *const Program, d: *const dfa_mod.Dfa, comptime Unit
     return switch (prog.dfa_skip) {
         .inner => d.find(Unit, input, index, sticky, InnerSkip{ .n = &pf.kind.inner }),
         .first => d.find(Unit, input, index, sticky, FirstSkip{ .f = &pf.kind.first }),
+        .teddy => d.find(Unit, input, index, sticky, TeddySkip{ .t = pf.kind.teddy }),
         .none => d.find(Unit, input, index, sticky, {}),
     };
 }
@@ -256,6 +282,15 @@ const FirstSkip = struct {
 
     pub fn next(self: *FirstSkip, comptime Unit: type, input: []const Unit, pos: usize) ?usize {
         return Vm(Unit).skip(input, self.f, pos);
+    }
+};
+
+/// `Teddy`: SIMD multi-literal prefix skip.
+const TeddySkip = struct {
+    t: *const teddy.Teddy,
+
+    pub fn next(self: *TeddySkip, comptime Unit: type, input: []const Unit, pos: usize) ?usize {
+        return self.t.next(Unit, input, pos);
     }
 };
 
@@ -294,12 +329,12 @@ const InnerSkip = struct {
 
 /// The literal fast path: the first occurrence at `index` or after (only
 /// at `index` when sticky).
-fn literalSearch(comptime Unit: type, input: []const Unit, needle: []const Unit, index: usize, sticky: bool) ?[2]usize {
+fn literalSearch(comptime Unit: type, input: []const Unit, needle: []const Unit, rare: [2]usize, index: usize, sticky: bool) ?[2]usize {
     if (sticky) {
         if (!std.mem.startsWith(Unit, input[index..], needle)) return null;
         return .{ index, index + needle.len };
     }
-    const at = prefilter.findLiteral(Unit, input, index, needle) orelse return null;
+    const at = prefilter.findLiteralPair(Unit, input, index, needle, rare) orelse return null;
     return .{ at, at + needle.len };
 }
 
@@ -415,6 +450,7 @@ pub fn Vm(comptime Unit: type) type {
         fn skip(input: []const Unit, f: *const prefilter.First, pos: usize) ?usize {
             if (Unit == u8) {
                 if (f.single8) |b| return std.mem.indexOfScalarPos(u8, input, pos, b);
+                if (f.small8_len >= 2) return findSmallBytes(input, pos, f.small8, f.small8_len);
                 var i = pos;
                 while (i < input.len) : (i += 1) if (f.utf8[input[i]]) return i;
                 return null;
@@ -427,6 +463,28 @@ pub fn Vm(comptime Unit: type) type {
                 }
                 return null;
             }
+        }
+
+        fn findSmallBytes(input: []const u8, pos: usize, bs: [3]u8, count: u8) ?usize {
+            var i = pos;
+            if (comptime std.simd.suggestVectorLength(u8)) |w| {
+                const V = @Vector(w, u8);
+                const Mask = @Int(.unsigned, w);
+                const v0: V = @splat(bs[0]);
+                const v1: V = @splat(bs[1]);
+                const v2: V = @splat(if (count == 3) bs[2] else bs[1]);
+                while (i + w <= input.len) : (i += w) {
+                    const chunk: V = input[i..][0..w].*;
+                    const m: Mask = @bitCast((chunk == v0) | (chunk == v1) | (chunk == v2));
+                    if (m != 0) return i + @ctz(m);
+                }
+            }
+            const b2 = if (count == 3) bs[2] else bs[1];
+            while (i < input.len) : (i += 1) {
+                const c = input[i];
+                if (c == bs[0] or c == bs[1] or c == b2) return i;
+            }
+            return null;
         }
 
         fn exists(self: Self, pos0: usize, scratch: *VmScratch, budget: *Budget) error{StepLimitExceeded}!bool {

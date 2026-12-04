@@ -12,6 +12,7 @@ const format_mod = @import("tier2").format;
 const charset_mod = @import("ir").charset;
 const lower_mod = @import("frontend").lower;
 const program_mod = @import("tier2").program;
+const t2_prefilter = @import("tier2").prefilter;
 const tier0 = @import("tier0");
 const classify = @import("analysis/classify.zig");
 const Tier = classify.Tier;
@@ -97,6 +98,10 @@ pub const CompileOptions = struct {
     /// handing lookaheads without captures to T0's VM. Off, it evaluates
     /// them itself, to measure it and to compare the two.
     t2_look_linear: bool = true,
+
+    /// Diagnostic, tests and bench only: T2 start-position prefilters (B5).
+    /// Off, the backtracker tries every position, to compare the two.
+    t2_prefilters: bool = true,
 };
 
 /// Why `force_tier` can't be honored.
@@ -131,7 +136,7 @@ pub fn compile(allocator: Allocator, pattern: []const u8, options: CompileOption
     // both, and the parser, die when this function returns.
     const fe = try frontend(allocator, pattern, options);
     defer fe.deinit();
-    return generate(allocator, fe, options, options.t2_look_linear);
+    return generate(allocator, fe, options, true);
 }
 
 /// Both programs, from one front end (F4a): the dispatcher classifies the
@@ -143,8 +148,8 @@ pub fn compileTiers(allocator: Allocator, pattern: []const u8, options: CompileO
     const fe = try frontend(allocator, pattern, options);
     defer fe.deinit();
     const program = try route(fe, options);
-    // LookLinear's programs only when the backtracker runs the pattern.
-    const bt = try generate(allocator, fe, options, options.t2_look_linear and program == .backtracker);
+    // LookLinear, BtMeta and T2 prefilters only when the backtracker runs the pattern.
+    const bt = try generate(allocator, fe, options, program == .backtracker);
     errdefer bt.deinit();
     // `route` ran the check `compileAccepted` asserts. The VM uses the
     // prefilters in code-unit mode only (`tier0.exec`), so a `u`/`v` pattern
@@ -249,7 +254,7 @@ fn unavailable(options: CompileOptions, reason: TierUnavailable) error{TierUnava
 }
 
 /// Phases 4-5 over the HIR: the backtracker's bytecode.
-fn generate(allocator: Allocator, fe: *const lower_mod.Frontend, options: CompileOptions, look_linear: bool) !CompileResult {
+fn generate(allocator: Allocator, fe: *const lower_mod.Frontend, options: CompileOptions, is_backtracker: bool) !CompileResult {
     const parser = &fe.parser;
 
     // Phase 4: Code generation, from the HIR only
@@ -293,7 +298,9 @@ fn generate(allocator: Allocator, fe: *const lower_mod.Frontend, options: Compil
         for (programs.items) |p| p.deinit(allocator);
         programs.deinit(allocator);
     }
-    if (look_linear) try linearSites(allocator, generator.look_sites.items, options, &linear, &programs);
+    if (is_backtracker and options.t2_look_linear) {
+        try linearSites(allocator, generator.look_sites.items, options, &linear, &programs);
+    }
     const linear_owned = try linear.toOwnedSlice(allocator);
     errdefer allocator.free(linear_owned);
     const programs_owned = try programs.toOwnedSlice(allocator);
@@ -301,17 +308,27 @@ fn generate(allocator: Allocator, fe: *const lower_mod.Frontend, options: Compil
         for (programs_owned) |p| p.deinit(allocator);
         allocator.free(programs_owned);
     }
+    const bt_meta = if (is_backtracker) try program_mod.buildMeta(allocator, bytecode) else program_mod.BtMeta{};
+    errdefer bt_meta.deinit(allocator);
+    const code_point = options.unicode or options.v;
+    const word_fold = options.case_insensitive and code_point;
+    const pf = if (is_backtracker and options.t2_prefilters)
+        t2_prefilter.analyze(fe.root, code_point, word_fold)
+    else
+        t2_prefilter.T2Prefilter.none;
 
     return CompileResult{
         .bytecode = bytecode,
         .named_groups = try named_groups.toOwnedSlice(allocator),
         .group_count = parser.group_counter,
         .charsets = charsets,
-        .mode = if (options.unicode or options.v) .code_point else .code_unit,
+        .mode = if (code_point) .code_point else .code_unit,
         .mark_count = generator.marks,
-        .word_fold = options.case_insensitive and (options.unicode or options.v),
+        .word_fold = word_fold,
         .linear = linear_owned,
         .linear_programs = programs_owned,
+        .bt_meta = bt_meta,
+        .prefilter = pf,
         .allocator = allocator,
     };
 }

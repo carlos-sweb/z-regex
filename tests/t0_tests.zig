@@ -511,8 +511,10 @@ test "prefilters: which one each pattern gets" {
         try testing.expect(re.t0.?.dfa != null);
         try testing.expectEqual(.inner, re.t0.?.dfa_skip);
     }
-    // A single first byte keeps `first`, even with a required inner ` `.
-    try testing.expectEqual(.first, try prefilterKind("Mr\\.? [A-Z][a-z]+"));
+    // Multi-char literal prefixes get `teddy`; a single first byte keeps `first`.
+    try testing.expectEqual(.teddy, try prefilterKind("Mr\\.? [A-Z][a-z]+"));
+    try testing.expectEqual(.teddy, try prefilterKind("(Mr|Mrs|Miss)\\.? ([A-Z][a-z]+)"));
+    try testing.expectEqual(.first, try prefilterKind("M\\.? [A-Z][a-z]+"));
     try testing.expectEqual(.none, try prefilterKind("a?"));
     const off = try zregex.Regex.compileWithOptions(testing.allocator, "hello", .{ .t0_prefilters = false });
     defer off.deinit();

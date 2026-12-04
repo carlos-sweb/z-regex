@@ -28,6 +28,7 @@ const Inst = program.Inst;
 const Set = program.Set;
 const prefilter = @import("prefilter.zig");
 const dfa = @import("dfa.zig");
+const onepass = @import("onepass.zig");
 
 /// Why a pattern stays on the backtracker in F4a.
 pub const Ineligible = enum {
@@ -199,12 +200,14 @@ pub fn compileAccepted(gpa: Allocator, root: *const hir.Node, options: Options) 
     if (options.code_point) {
         // No skip: `first` and `inner` look at code units.
         if (options.dfa and dfa.eligible(&prog)) prog.dfa = try dfa.build(gpa, &prog, .code_point);
+        if (options.dfa and options.tagged and prog.nslots > 2) prog.onepass = try onepass.build(gpa, &prog, .code_point);
     } else if (options.prefilters) {
         prog.prefilter = try prefilter.analyze(gpa, root, &prog);
         if (options.dfa and prefilter.wantsDfa(&prog.prefilter) and dfa.eligible(&prog)) {
             prog.dfa = try dfa.build(gpa, &prog, .code_unit);
             prog.dfa_skip = prefilter.dfaSkip(&prog.prefilter);
         }
+        if (options.dfa and options.tagged and prog.nslots > 2) prog.onepass = try onepass.build(gpa, &prog, .code_unit);
     }
     return prog;
 }
