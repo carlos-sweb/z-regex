@@ -69,7 +69,7 @@ same whichever runs it.
 With Zig 0.17. Add the dependency (this writes the hash into `build.zig.zon`):
 
 ```sh
-zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.2.tar.gz
+zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.3.tar.gz
 ```
 
 In `build.zig`:
@@ -337,6 +337,14 @@ measurements: [docs/HISTORY.md](docs/HISTORY.md). How the engine works:
   `u`/`v` execution differential against V8 (`zig build udiff-v8`), `examples/zero_alloc_host.zig`,
   and fixes the test262 literal extractor (`3383/3387` engine entries pass, `GATE-PASS`;
   [release notes](docs/RELEASE_NOTES_v0.9.2.md)).
+- **v0.9.3: AOT & SIMD performance wave (no JIT).** Adds `memchr`-anchored `Shift-And`,
+  BMP `0x80..0x7FF` direct lookup in `Dfa`, a zero-allocation `OnePass` DFA + linear
+  `BoundedBt` for T0/T1 capture extraction, 2-rare-byte 2×-unrolled SIMD `memmem`,
+  `Teddy` multi-literal prefix prefilter + SIMD `memchr2`/`memchr3`, and T2 start-position
+  prefilters + `BtMeta` side-table + direct opcode dispatch + ASCII loops; closes all three
+  Zig 0.17 upgrade gaps, wins or ties 12/15 shared cases against Rust `regex` 1.13.1, and
+  passes the 18-stage release gate (`GATE-PASS`; [release notes](docs/RELEASE_NOTES_v0.9.3.md),
+  [benchmarks](docs/BENCHMARKS.md)).
 - **To 1.0** ([docs/plans/ROADMAP_1.0.md](docs/plans/ROADMAP_1.0.md)): E0 (v0.5.1) → E1, full
   F6b (v0.6.0) → F7c: API freeze and documentation (v0.7.0, done) → T0 throughput
   (v0.7.1, done) → a DFA for T0 ([docs/plans/T0-A.md](docs/plans/T0-A.md)) and the full
