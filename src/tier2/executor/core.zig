@@ -23,6 +23,7 @@ const Opcode = opcodes.Opcode;
 const Choice = @import("backtrack.zig").Choice;
 const TrailEntry = @import("backtrack.zig").TrailEntry;
 const LookMemo = @import("backtrack.zig").LookMemo;
+const jit_types = @import("../jit/types.zig");
 const tier0 = @import("tier0");
 const Instruction = format.Instruction;
 
@@ -160,6 +161,11 @@ pub const Scratch = struct {
     choices: std.ArrayListUnmanaged(Choice) = .empty,
     /// Its capture trail.
     trail: std.ArrayListUnmanaged(TrailEntry) = .empty,
+    /// Native T2 JIT stacks & capture buffer (J1): lazily grown on first JIT
+    /// use and retained across executions for zero-allocation warm runs.
+    jit_choices: std.ArrayListUnmanaged(jit_types.JitChoice) = .empty,
+    jit_trail: std.ArrayListUnmanaged(jit_types.JitTrail) = .empty,
+    jit_caps: []jit_types.JitCap = &.{},
     /// LookLinear (F6a): T0's VM for the lookarounds it answers, their memo
     /// (one per program, valid for one execution: `look_gen`), and how many
     /// times the VM ran or the memo answered (tests and the bench).
@@ -181,6 +187,9 @@ pub const Scratch = struct {
         self.positions.deinit(self.gpa);
         self.choices.deinit(self.gpa);
         self.trail.deinit(self.gpa);
+        self.jit_choices.deinit(self.gpa);
+        self.jit_trail.deinit(self.gpa);
+        self.gpa.free(self.jit_caps);
         self.look_vm.deinit();
         for (self.look_memo.items) |*m| m.bits.deinit(self.gpa);
         self.look_memo.deinit(self.gpa);

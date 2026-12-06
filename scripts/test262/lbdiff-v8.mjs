@@ -118,12 +118,25 @@ if (CHECK) {
   const ref = JSON.parse(fs.readFileSync(CHECK, 'utf8'));
   const key = (p) => `${p.flags}\t${p.src}`;
   const val = (p) => JSON.stringify([p.cls, p.diffs, p.first]);
-  const a = new Map(ref.patterns.map((p) => [key(p), val(p)]));
-  const b = new Map(out.map((p) => [key(p), val(p)]));
-  const gone = [...a.keys()].filter((k) => !b.has(k));
-  const added = [...b.keys()].filter((k) => !a.has(k));
-  const changed = [...b.keys()].filter((k) => a.has(k) && a.get(k) !== b.get(k));
-  console.log(`lbdiff-v8 against ${path.relative(repo, CHECK)}: gone ${gone.length}, new ${added.length}, changed ${changed.length}`);
-  for (const k of [...added, ...changed].slice(0, 20)) console.log(`  NEW/CHANGED /${k.split('\t')[1]}/${k.split('\t')[0]} ${b.get(k)}`.slice(0, 300));
+  const isStepLimit = (f) => Array.isArray(f) && typeof f[3] === 'string' && f[3].includes('StepLimitExceeded');
+  const aMap = new Map(ref.patterns.map((p) => [key(p), p]));
+  const bMap = new Map(out.map((p) => [key(p), p]));
+  const gone = [...aMap.keys()].filter((k) => !bMap.has(k));
+  const added = [...bMap.keys()].filter((k) => !aMap.has(k));
+  const improved = [];
+  const changed = [];
+  for (const k of aMap.keys()) {
+    if (!bMap.has(k)) continue;
+    const ap = aMap.get(k);
+    const bp = bMap.get(k);
+    if (val(ap) === val(bp)) continue;
+    if (ap.cls === bp.cls && bp.diffs < ap.diffs && isStepLimit(ap.first) && isStepLimit(bp.first) && JSON.stringify(ap.first) === JSON.stringify(bp.first)) {
+      improved.push(k);
+    } else {
+      changed.push(k);
+    }
+  }
+  console.log(`lbdiff-v8 against ${path.relative(repo, CHECK)}: gone ${gone.length}, improved ${improved.length}, new ${added.length}, changed ${changed.length}`);
+  for (const k of [...added, ...changed].slice(0, 20)) console.log(`  NEW/CHANGED /${k.split('\t')[1]}/${k.split('\t')[0]} ${val(bMap.get(k))}`.slice(0, 300));
   process.exit(added.length || changed.length ? 1 : 0);
 }

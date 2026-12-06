@@ -455,3 +455,229 @@ test "B5: T2 prefilters and BtMeta agree with plain backtracker (WTF-8 & UTF-16)
         }
     }
 }
+
+// =============================================================================
+// J1: Native x86-64 Tier 2 JIT differential, limits, concurrency & OOM tests
+// =============================================================================
+
+test "J1: T2 JIT agrees with interpreter on u8 and u16 across T2 benchmark & edge patterns" {
+    const a = std.testing.allocator;
+    const subject = zregex.internal.subject;
+
+    const Case = struct {
+        pattern: []const u8,
+        opts: zregex.CompileOptions = .{},
+        subjects: []const []const u8,
+    };
+    const cases = [_]Case{
+        .{
+            .pattern = "<(\\w+)>.*?<\\/\\1>",
+            .subjects = &.{ "", "<div>hi</div>", "<a><b>x</b></a>", "<p>a\nb</p><p>ok</p>", "<div>\u{E9}</div>", "<div>\u{1F600}</div>" },
+        },
+        .{
+            .pattern = "(?=.*[a-z])(?=.*[A-Z]).{8,}",
+            .subjects = &.{ "", "short1A", "alllowercase123", "ALLUPPER1234", "Secret123x", "no\nSecret123x", "ab\u{2028}CD12345678", "\u{1F600}aB123456" },
+        },
+        .{
+            .pattern = "(?<=\\$)\\d+",
+            .subjects = &.{ "", "100", "$100", "price $42 and 99", "\u{E9}$7", "$a$999" },
+        },
+        .{
+            .pattern = "\\b(\\w+) \\1\\b",
+            .subjects = &.{ "", "hello world", "the the", "foo bar bar baz", "a\u{E9} x x", "aa aa" },
+        },
+        .{
+            .pattern = "\\b(\\w+) \\1\\b",
+            .opts = .{ .case_insensitive = true, .unicode = true },
+            .subjects = &.{ "foo FOO", "k \u{212A}", "s \u{17F}", "Ab aB" },
+        },
+        .{
+            .pattern = "(?<=aa)9",
+            .subjects = &.{ "aa9", "a9", "aaa9", "\u{E9}aa9" },
+        },
+        .{
+            .pattern = "(a*)b\\1+",
+            .subjects = &.{ "b", "aba", "aabaa", "aabaaa", "ab" },
+        },
+        .{
+            .pattern = "(a\\1b)*",
+            .subjects = &.{ "", "ab", "abab", "aab" },
+        },
+        .{
+            .pattern = "((?:a?)+)b",
+            .subjects = &.{ "b", "ab", "aaab", "aaa" },
+        },
+        .{
+            .pattern = "(?:(?=(a))ab|ac)",
+            .subjects = &.{ "ab", "ac", "xac", "ad" },
+        },
+        .{
+            .pattern = ".*?\\n",
+            .subjects = &.{ "abc\ndef", "\n", "no newline", "a\u{E9}\n" },
+        },
+        .{
+            .pattern = "(\\w+)_\\1",
+            .subjects = &.{ "_\xff_a_a", "xy_xy", "a_b" },
+        },
+    };
+
+    var scratch = zregex.internal.tier2.matcher.Scratch.init(a);
+    defer scratch.deinit();
+
+    for (cases) |tc| {
+        var o_jit = tc.opts;
+        o_jit.t2_jit = true;
+        var o_interp = tc.opts;
+        o_interp.t2_jit = false;
+
+        const c_jit = try zregex.internal.compile(a, tc.pattern, o_jit);
+        defer c_jit.deinit();
+        const c_interp = try zregex.internal.compile(a, tc.pattern, o_interp);
+        defer c_interp.deinit();
+
+        if (zregex.internal.tier2.jit.enabled) {
+            try std.testing.expect(c_jit.jit != null);
+        }
+        try std.testing.expect(c_interp.jit == null);
+
+        const m_jit = Matcher.initCompiled(a, c_jit);
+        const m_interp = Matcher.initCompiled(a, c_interp);
+        const n = m_jit.slotCount();
+        var s_jit: [8]?usize = undefined;
+        var s_interp: [8]?usize = undefined;
+
+        for (tc.subjects) |s8| {
+            const s16 = try subject.utf16FromWtf8(a, s8);
+            defer a.free(s16);
+
+            for ([_]bool{ false, true }) |sticky| {
+                var p8: usize = 0;
+                while (p8 <= s8.len) : (p8 += 1) {
+                    if (!(zregex.internal.subject.Subject{ .wtf8 = s8 }).isPosition(p8)) continue;
+                    const r_j = try m_jit.exec(u8, s8, p8, sticky, &scratch, s_jit[0..n], .{});
+                    const r_i = try m_interp.exec(u8, s8, p8, sticky, &scratch, s_interp[0..n], .{});
+                    try std.testing.expectEqual(r_i, r_j);
+                    if (r_j) try std.testing.expectEqualSlices(?usize, s_interp[0..n], s_jit[0..n]);
+                }
+
+                var p16: usize = 0;
+                while (p16 <= s16.len) : (p16 += 1) {
+                    if (!(zregex.internal.subject.Subject{ .utf16 = s16 }).isPosition(p16)) continue;
+                    const r_j = try m_jit.exec(u16, s16, p16, sticky, &scratch, s_jit[0..n], .{});
+                    const r_i = try m_interp.exec(u16, s16, p16, sticky, &scratch, s_interp[0..n], .{});
+                    try std.testing.expectEqual(r_i, r_j);
+                    if (r_j) try std.testing.expectEqualSlices(?usize, s_interp[0..n], s_jit[0..n]);
+                }
+            }
+        }
+    }
+}
+
+test "J1: StepLimitExceeded and BacktrackStackExhausted are enforced cleanly on JIT" {
+    const a = std.testing.allocator;
+    var scratch = zregex.Scratch.init(a);
+    defer scratch.deinit();
+
+    // Exponential backtracking inside lookahead & normal group: StepLimitExceeded.
+    for ([_][]const u8{ "(a+)+b", "(?=(a+)+b)" }) |pat| {
+        var re = try zregex.Regex.compileWithOptions(a, pat, .{ .force_tier = .expert });
+        defer re.deinit();
+        var slots: [4]?usize = @splat(null);
+        var out: zregex.MatchSlots = .{ .slots = slots[0..re.slotCount()] };
+        const evil = &@as([32]u8, @splat('a'));
+        try std.testing.expectError(
+            error.StepLimitExceeded,
+            re.execAt(.{ .wtf8 = evil }, 0, &scratch, &out, .{ .max_steps = 5_000 }),
+        );
+        // Scratch remains reusable after hitting StepLimitExceeded.
+        try std.testing.expect(try re.execAt(.{ .wtf8 = "aaab" }, 0, &scratch, &out, .{ .max_steps = 5_000 }));
+    }
+
+    // Small max_backtrack_stack_bytes: BacktrackStackExhausted.
+    var re_lim = try zregex.Regex.compileWithOptions(a, "(x)(?:ab)*\\1", .{ .force_tier = .expert });
+    defer re_lim.deinit();
+    var slots: [4]?usize = @splat(null);
+    var out: zregex.MatchSlots = .{ .slots = slots[0..re_lim.slotCount()] };
+    const long = "x" ++ @as([160]u8, @bitCast(@as([80][2]u8, @splat("ab".*)))) ++ "x";
+    try std.testing.expectError(
+        error.BacktrackStackExhausted,
+        re_lim.execAt(.{ .wtf8 = long }, 0, &scratch, &out, .{ .max_backtrack_stack_bytes = 512 }),
+    );
+}
+
+test "J1: concurrent shared *const Regex JIT execution while another thread compiles/frees 200 patterns" {
+    if (!zregex.internal.tier2.jit.enabled) return;
+    const a = std.testing.allocator;
+    const live_before = zregex.internal.tier2.jit.activeLiveAllocations();
+
+    {
+        var shared = try zregex.Regex.compileWithOptions(a, "<(\\w+)>.*?<\\/\\1>", .{ .force_tier = .expert });
+        defer shared.deinit();
+        try std.testing.expect(shared.compiled.jit != null);
+
+        var stop: std.atomic.Value(bool) = .init(false);
+        var bad: std.atomic.Value(usize) = .init(0);
+
+        const Worker = struct {
+            fn run(re: *const zregex.Regex, stop_flag: *std.atomic.Value(bool), bad_count: *std.atomic.Value(usize)) void {
+                var scratch = zregex.Scratch.init(std.heap.page_allocator);
+                defer scratch.deinit();
+                var slots: [4]?usize = undefined;
+                var out: zregex.MatchSlots = .{ .slots = &slots };
+                const input = "prefix <tag>hello world</tag> suffix";
+                const input16 = [_]u16{ '<', 'p', '>', 'o', 'k', '<', '/', 'p', '>' };
+                while (!stop_flag.load(.acquire)) {
+                    const ok8 = re.execAt(.{ .wtf8 = input }, 0, &scratch, &out, .{}) catch false;
+                    if (!ok8 or slots[0] != 7 or slots[1] != 29) _ = bad_count.fetchAdd(1, .monotonic);
+                    const ok16 = re.execAt(.{ .utf16 = &input16 }, 0, &scratch, &out, .{}) catch false;
+                    if (!ok16 or slots[0] != 0 or slots[1] != 9) _ = bad_count.fetchAdd(1, .monotonic);
+                }
+            }
+        };
+
+        var threads: [4]std.Thread = undefined;
+        for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Worker.run, .{ &shared, &stop, &bad });
+
+        const churn_pats = [_][]const u8{
+            "\\b(\\w+) \\1\\b",
+            "(?=.*[a-z])(?=.*[A-Z]).{8,}",
+            "(?<=\\$)\\d+",
+            "<(\\w+)>.*?<\\/\\1>",
+        };
+        for (0..200) |i| {
+            var tmp = try zregex.Regex.compileWithOptions(a, churn_pats[i % churn_pats.len], .{ .force_tier = .expert });
+            defer tmp.deinit();
+            var sc = zregex.Scratch.init(a);
+            defer sc.deinit();
+            var sl: [4]?usize = @splat(null);
+            var out: zregex.MatchSlots = .{ .slots = sl[0..tmp.slotCount()] };
+            _ = try tmp.execAt(.{ .wtf8 = "Secret123x $42 <p>x</p> the the" }, 0, &sc, &out, .{});
+        }
+
+        stop.store(true, .release);
+        for (threads) |t| t.join();
+        try std.testing.expectEqual(@as(usize, 0), bad.load(.acquire));
+    }
+
+    try std.testing.expectEqual(live_before, zregex.internal.tier2.jit.activeLiveAllocations());
+}
+
+test "J1: OOM resilience across JIT compilation and u8/u16 execution" {
+    var backing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    const patterns = [_][]const u8{ "<(\\w+)>.*?<\\/\\1>", "(?=.*[a-z])(?=.*[A-Z]).{8,}", "(?<=\\$)\\d+", "\\b(\\w+) \\1\\b" };
+    for (patterns) |pat| {
+        try std.testing.checkAllAllocationFailures(backing.allocator(), struct {
+            fn run(gpa: std.mem.Allocator, p: []const u8) !void {
+                var re = try zregex.Regex.compileWithOptions(gpa, p, .{ .force_tier = .expert });
+                defer re.deinit();
+                var sc = zregex.Scratch.init(gpa);
+                defer sc.deinit();
+                var sl: [4]?usize = @splat(null);
+                var out: zregex.MatchSlots = .{ .slots = sl[0..re.slotCount()] };
+                _ = try re.execAt(.{ .wtf8 = "Secret123x $42 <p>hi</p> the the" }, 0, &sc, &out, .{});
+                const u16_in = [_]u16{ 'S', 'e', 'c', 'r', 'e', 't', '1', '2', '3', 'x', ' ', '$', '4', '2', ' ', '<', 'p', '>', 'x', '<', '/', 'p', '>' };
+                _ = try re.execAt(.{ .utf16 = &u16_in }, 0, &sc, &out, .{});
+            }
+        }.run, .{pat});
+    }
+}

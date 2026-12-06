@@ -13,6 +13,7 @@ const charset_mod = @import("ir").charset;
 const lower_mod = @import("frontend").lower;
 const program_mod = @import("tier2").program;
 const t2_prefilter = @import("tier2").prefilter;
+const jit_t2 = @import("tier2").jit;
 const tier0 = @import("tier0");
 const classify = @import("analysis/classify.zig");
 const Tier = classify.Tier;
@@ -102,6 +103,11 @@ pub const CompileOptions = struct {
     /// Diagnostic, tests and bench only: T2 start-position prefilters (B5).
     /// Off, the backtracker tries every position, to compare the two.
     t2_prefilters: bool = true,
+
+    /// Diagnostic, tests and bench only: native x86-64 JIT for the T2
+    /// backtracker (J1). Off, runs on the bytecode interpreter (differential
+    /// testing and benchmarking).
+    t2_jit: bool = true,
 };
 
 /// Why `force_tier` can't be honored.
@@ -317,20 +323,54 @@ fn generate(allocator: Allocator, fe: *const lower_mod.Frontend, options: Compil
     else
         t2_prefilter.T2Prefilter.none;
 
+    const mode: @import("subject").Mode = if (code_point) .code_point else .code_unit;
+    const compiled_jit = if (is_backtracker and options.t2_jit and bt_meta.present)
+        try compileJit(allocator, bytecode, bt_meta, linear_owned, @as(usize, parser.group_counter) + 1, generator.marks, mode, word_fold, &pf)
+    else
+        null;
+    errdefer if (compiled_jit) |j| j.destroy(allocator);
+
     return CompileResult{
         .bytecode = bytecode,
         .named_groups = try named_groups.toOwnedSlice(allocator),
         .group_count = parser.group_counter,
         .charsets = charsets,
-        .mode = if (code_point) .code_point else .code_unit,
+        .mode = mode,
         .mark_count = generator.marks,
         .word_fold = word_fold,
         .linear = linear_owned,
         .linear_programs = programs_owned,
         .bt_meta = bt_meta,
         .prefilter = pf,
+        .jit = compiled_jit,
         .allocator = allocator,
     };
+}
+
+/// Out-of-line JIT compile wrapper so `generate()` keeps a minimal Debug stack
+/// frame during recursive `CodeGenerator.generate` (`D14` 64 KiB thread stack).
+noinline fn compileJit(
+    allocator: Allocator,
+    bytecode: []const u8,
+    bt_meta: program_mod.BtMeta,
+    linear: []const LinearSite,
+    capture_slots: usize,
+    mark_slots: usize,
+    mode: @import("subject").Mode,
+    word_fold: bool,
+    prefilter: *const t2_prefilter.T2Prefilter,
+) Allocator.Error!?*const jit_t2.CompiledJit {
+    const input: jit_t2.CompileInput = .{
+        .bytecode = bytecode,
+        .bt_meta = bt_meta,
+        .linear = linear,
+        .capture_slots = capture_slots,
+        .mark_slots = mark_slots,
+        .mode = mode,
+        .word_fold = word_fold,
+        .prefilter = prefilter,
+    };
+    return jit_t2.compile(allocator, &input);
 }
 
 /// LookLinear (F6a, docs/REGEX_TIERS_PLAN.md §4.4 D-B): the lookaheads

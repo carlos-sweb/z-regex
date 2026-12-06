@@ -11,6 +11,7 @@ const charset_mod = @import("ir").charset;
 const Mode = @import("subject").Mode;
 const tier0 = @import("tier0");
 const prefilter_mod = @import("prefilter.zig");
+const jit_t2 = @import("jit/root.zig");
 
 pub const NamedGroup = format_mod.NamedGroup;
 pub const CharSet = charset_mod.CharSet;
@@ -83,10 +84,14 @@ pub const CompileResult = struct {
     bt_meta: BtMeta = .{},
     /// Start-position prefilter for unanchored backtracker searches (B5).
     prefilter: T2Prefilter = .none,
+    /// Native x86-64 JIT code block (`u8` + `u16` entry points, J1), or null
+    /// when disabled / unsupported / bytecode above JIT limits.
+    jit: ?*const jit_t2.CompiledJit = null,
     allocator: Allocator,
 
     /// Free the compilation result
     pub fn deinit(self: CompileResult) void {
+        if (self.jit) |j| j.destroy(self.allocator);
         self.bt_meta.deinit(self.allocator);
         for (self.named_groups) |ng| self.allocator.free(ng.name);
         self.allocator.free(self.named_groups);

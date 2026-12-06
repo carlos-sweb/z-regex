@@ -11,6 +11,7 @@ pub const reader = @import("bytecode/reader.zig");
 pub const generator = @import("codegen/generator.zig");
 pub const program = @import("program.zig");
 pub const prefilter = @import("prefilter.zig");
+pub const jit = @import("jit/root.zig");
 pub const matcher = @import("executor/matcher.zig");
 pub const core = @import("executor/core.zig");
 pub const thread = @import("executor/thread.zig");
@@ -26,4 +27,5 @@ test {
     _ = @import("executor/executor_tests.zig");
     _ = program;
     _ = prefilter;
+    _ = jit;
 }

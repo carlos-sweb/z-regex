@@ -26,6 +26,7 @@ pub const MatchError = BacktrackerFor(u8).MatchError;
 pub const NamedGroup = format_mod.NamedGroup;
 const program_mod = @import("../program.zig");
 const CompileResult = program_mod.CompileResult;
+const jit_t2 = @import("../jit/root.zig");
 const CharSet = @import("ir").charset.CharSet;
 
 /// A capture's [start, end) byte offsets into the matched input (the JS `d`
@@ -126,6 +127,8 @@ pub const Matcher = struct {
     /// Pre-resolved side-tables and start-position prefilter (B5).
     bt_meta: program_mod.BtMeta = .{},
     prefilter: program_mod.T2Prefilter = .none,
+    /// Native x86-64 JIT code block (`u8` + `u16`, J1), borrowed from `CompileResult`.
+    jit: ?*const jit_t2.CompiledJit = null,
 
     const Self = @This();
 
@@ -176,6 +179,7 @@ pub const Matcher = struct {
             .linear_programs = compiled.linear_programs,
             .bt_meta = compiled.bt_meta,
             .prefilter = compiled.prefilter,
+            .jit = compiled.jit,
         };
     }
 
@@ -203,6 +207,24 @@ pub const Matcher = struct {
         scratch.acquire();
         defer scratch.release();
 
+        if (self.jit) |compiled_jit| {
+            return jit_t2.exec(Unit, compiled_jit, .{
+                .bytecode = self.bytecode,
+                .charsets = self.charsets,
+                .linear = self.linear,
+                .linear_programs = self.linear_programs,
+                .prefilter = self.prefilter,
+                .capture_slots = self.capture_slots,
+                .mark_slots = self.mark_slots,
+                .mode = self.mode,
+                .word_fold = self.word_fold,
+            }, input, index, sticky, scratch, slots, limits);
+        }
+        return self.execInterp(Unit, input, index, sticky, scratch, slots, limits);
+    }
+
+    noinline fn execInterp(self: Self, comptime Unit: type, input: []const Unit, index: usize, sticky: bool, scratch: *Scratch, slots: []?usize, limits: ExecLimits) MatchError!bool {
+        const subject = subjectOf(Unit, input);
         var b: BacktrackerFor(Unit) = undefined;
         // The core keeps the marks after the capture slots; only the
         // capture slots are reported.

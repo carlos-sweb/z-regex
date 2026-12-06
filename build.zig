@@ -19,19 +19,21 @@ pub const layers = [_]Layer{
     .{ .name = "unicode", .root = "src/unicode/root.zig", .deps = &.{} },
     .{ .name = "utils", .root = "src/utils/root.zig", .deps = &.{} },
     .{ .name = "subject", .root = "src/subject/root.zig", .deps = &.{} },
+    .{ .name = "jit", .root = "src/jit/root.zig", .deps = &.{"build_options"} },
     .{ .name = "frontend", .root = "src/frontend/root.zig", .deps = &.{ "ir", "unicode", "build_options" } },
     .{ .name = "tier0", .root = "src/tier0/root.zig", .deps = &.{ "ir", "utils", "subject" } },
     .{ .name = "tier1", .root = "src/tier1/root.zig", .deps = &.{ "ir", "unicode", "utils", "subject", "tier0" } },
     // tier2 -> tier0 (F6a): lookaheads without captures run on T0's VM
     // (`existsAnchoredMatch`, docs/REGEX_TIERS_PLAN.md §4.4 D-B).
-    .{ .name = "tier2", .root = "src/tier2/root.zig", .deps = &.{ "ir", "unicode", "utils", "subject", "tier0" } },
+    // tier2 -> jit (J1): native x86-64 JIT for the T2 backtracker.
+    .{ .name = "tier2", .root = "src/tier2/root.zig", .deps = &.{ "ir", "unicode", "utils", "subject", "tier0", "jit", "build_options" } },
     .{ .name = "zregex", .root = "src/main.zig", .deps = &.{ "ir", "unicode", "utils", "subject", "frontend", "tier0", "tier1", "tier2", "build_options" } },
 };
 
 /// Generated modules a layer may import besides the layers above:
 /// `build_options` (`force_backtracker`, F4a(5): the second integration
 /// test binary runs every test on the backtracker; `properties_of_strings`,
-/// F5c 2c).
+/// F5c 2c; `enable_jit`, J1).
 const generated_modules = [_][]const u8{"build_options"};
 
 /// `-Dproperties_of_strings` (F5c 2c, default true): false leaves out the
@@ -39,6 +41,10 @@ const generated_modules = [_][]const u8{"build_options"};
 /// UnsupportedFeature) and their table (~30 KB). Set by `build` before the
 /// modules are created.
 var properties_of_strings: bool = true;
+
+/// `-Djit` (J1, default true on supported x86-64 OSes): false compiles out
+/// all native JIT codegen and runs every pattern on the interpreters.
+var enable_jit: bool = true;
 
 /// One build of the whole module graph (per target/optimize mode).
 const Modules = struct {
@@ -63,6 +69,7 @@ fn addModulesWith(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     const options = b.addOptions();
     options.addOption(bool, "force_backtracker", force_backtracker);
     options.addOption(bool, "properties_of_strings", properties_of_strings);
+    options.addOption(bool, "enable_jit", enable_jit);
     mods.by_name.put(b.allocator, generated_modules[0], options.createModule()) catch @panic("OOM");
     for (layers) |layer| {
         const opts: std.Build.Module.CreateOptions = .{
@@ -132,6 +139,14 @@ const canaries = [_]Canary{
         .expect = "import of file outside module path",
         .extra = &.{ .{ "unicode/properties.zig", "pub const x: usize = 1;\n" }, .{ "helper.zig", "pub const x: usize = 1;\n" } },
     },
+    .{
+        // J1: `jit` is a leaf layer (only `build_options`); it may never pull
+        // `tier2` or `unicode` into its dependency graph.
+        .layer = "jit",
+        .bad = "pub fn f() usize {\n    return @sizeOf(@import(\"tier2\").ExecLimits);\n}\n",
+        .good = "pub fn f() usize {\n    return @intFromBool(@import(\"build_options\").enable_jit);\n}\n",
+        .expect = "no module named 'tier2' available within module 'jit'",
+    },
 };
 
 /// Each canary is compiled twice as a module named after its layer, with that
@@ -169,6 +184,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     properties_of_strings = b.option(bool, "properties_of_strings", "The six properties of strings other than Emoji_Keycap_Sequence and their table (default true)") orelse true;
+    enable_jit = b.option(bool, "jit", "Enable native JIT compilation (x86_64/aarch64/riscv64) for Tier 2 backtracker (default true)") orelse true;
 
     // Module for the exported C ABI (src/c_api.zig), declared in include/zregex.h.
     // Built as the shared library consumed by FFI callers (including the test262
@@ -469,7 +485,7 @@ pub fn build(b: *std.Build) void {
     // - dfadiff: T0 as routed (fast paths and the DFA, code unit and code
     //   point) against the plain VM, all slots, every index.
     const safe_zregex = addModules(b, target, .ReleaseSafe, false).get("zregex");
-    for ([_][]const u8{ "pfdiff", "t1diff", "lldiff", "dfadiff" }) |name| {
+    for ([_][]const u8{ "pfdiff", "t1diff", "lldiff", "dfadiff", "jitdiff" }) |name| {
         const m = b.createModule(.{ .root_source_file = b.path(b.fmt("tools/{s}.zig", .{name})), .target = target, .optimize = .ReleaseSafe });
         m.addImport("zregex", safe_zregex);
         const run = b.addRunArtifact(b.addExecutable(.{ .name = name, .root_module = m }));

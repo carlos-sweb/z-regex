@@ -33,13 +33,14 @@ An ECMA-262 regular expression engine in Zig, independent of the JavaScript engi
 - **T1 (Unicode: `u`/`v`, `\p{…}`, full case folding): in development (F5).** Since F5a, `u`
   and `\p{…}` run on T0 in code-point mode (the DFA too since 0.8.0); since F5b, so does
   case folding under `i` (with and without `u`); since F5c 2c-b, `v`.
-- **T2 (backreferences, lookaround): on the explicit-stack backtracker**, with a step budget.
+- **T2 (backreferences, lookaround): on the explicit-stack backtracker with a native JIT
+  (`x86_64`, `aarch64`, `riscv64`, opt-out `-Djit=false`)**, bounded by a step budget.
   Lookbehind: fixed length without captures (F6b step 1), and outside `u`/`v` any other
   without a lookaround inside, captures and backreferences included (F6b(1)-(3)); the rest
   is `error.UnsupportedFeature`.
 - **test262: 3383 of the 3387 engine entries that run (99.9%); 451 are skipped**, most of
   them RegExp modifiers and host-only cases: see Compatibility.
-- **Divergences from V8** in the differential: 0 different results; 2 patterns hit the step
+- **Divergences from V8** in the differential: 0 different results; 1 pattern hits the step
   limit (T2).
 
 ## What runs where
@@ -69,7 +70,7 @@ same whichever runs it.
 With Zig 0.17. Add the dependency (this writes the hash into `build.zig.zon`):
 
 ```sh
-zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.4.tar.gz
+zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.5.tar.gz
 ```
 
 In `build.zig`:
@@ -228,8 +229,8 @@ against V8, Rust regex, PCRE2, zig-regex and zoptia0regex.
   (including duplicate named groups and host `RegExp.escape` tests). Both v0.9.0
   built with Zig 0.16 and v0.9.1 built with Zig 0.17 produce the same statuses;
   this is a harness coverage change, not a matching capability change.
-- **`differential-v8`** against `tests/differential/reference/diff-F7a.json`: 0 new, 0 gone,
-  0 changed. It has no different result; 2 T2 patterns hit the step limit.
+- **`differential-v8`** against `tests/differential/reference/diff-F7a.json`: 0 new, 1 gone,
+  0 changed. It has no different result; 1 T2 pattern hits the step limit.
 - **Internal differential** (every capture slot, V8 as the arbiter where the executors
   disagree): 0 crashes and 0 two-pass mismatches in 12.76 M runs over the real corpora and
   14.16 M over the iteration corpus (`tests/corpus/`).
@@ -351,6 +352,15 @@ measurements: [docs/HISTORY.md](docs/HISTORY.md). How the engine works:
   `10,994 → 41.1 ns` / **267×**, **10.9× ahead of V8 warm**) and an HIR-based `First`
   skip for large `/u`/`/v` patterns that exceed the DFA cap
   ([release notes](docs/RELEASE_NOTES_v0.9.4.md)).
+- **v0.9.5: Native Tier 2 Backtracker JIT (`x86_64`, `aarch64`, `riscv64`).**
+  Adds a zero-dependency native JIT compiler (`src/jit/`, `src/tier2/jit/`) emitting unified
+  `u8` (WTF-8) and `u16` (UTF-16) entry points into W^X dual-mapped slabs (`-Djit=false`
+  compiles cleanly out to the bytecode interpreter), achieving **2.12×–8.98×** speedups on
+  all T2 benchmarks (`(?=.*[a-z])(?=.*[A-Z]).{8,}` **8.98×**, ahead of V8 warm and PCRE2
+  JIT; `(?<=\$)\d+` **2.12×**, ahead of PCRE2 JIT; `book: \b(\w+) \1\b` **4.09×**;
+  `<(\w+)>.*?<\/\1>` **3.46×**), validated with `5,893,200` differential JIT runs and
+  `DIFFERENCES 0` on all three architectures plus the 19-stage release gate (`GATE-PASS`;
+  [release notes](docs/RELEASE_NOTES_v0.9.5.md), [benchmarks](docs/BENCHMARKS.md)).
 - **To 1.0** ([docs/plans/ROADMAP_1.0.md](docs/plans/ROADMAP_1.0.md)): E0 (v0.5.1) → E1, full
   F6b (v0.6.0) → F7c: API freeze and documentation (v0.7.0, done) → T0 throughput
   (v0.7.1, done) → a DFA for T0 ([docs/plans/T0-A.md](docs/plans/T0-A.md)) and the full

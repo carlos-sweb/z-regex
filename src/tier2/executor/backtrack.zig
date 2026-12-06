@@ -87,20 +87,20 @@ pub const LookMemo = struct {
     hi: usize = 0,
     gen: u32 = 0,
 
-    fn begin(self: *LookMemo, gen: u32) void {
+    pub fn begin(self: *LookMemo, gen: u32) void {
         if (self.lo <= self.hi) @memset(self.bits.items[self.lo / 4 .. self.hi / 4 + 1], 0);
         self.lo = std.math.maxInt(usize);
         self.hi = 0;
         self.gen = gen;
     }
 
-    fn get(self: *const LookMemo, pos: usize) ?bool {
+    pub fn get(self: *const LookMemo, pos: usize) ?bool {
         const v = (self.bits.items[pos / 4] >> @intCast(pos % 4 * 2)) & 3;
         std.debug.assert(v != 3);
         return if (v == 0) null else v == 2;
     }
 
-    fn put(self: *LookMemo, pos: usize, found: bool) void {
+    pub fn put(self: *LookMemo, pos: usize, found: bool) void {
         self.bits.items[pos / 4] |= @as(u8, if (found) 2 else 1) << @intCast(pos % 4 * 2);
         self.lo = @min(self.lo, pos);
         self.hi = @max(self.hi, pos);

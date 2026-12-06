@@ -156,7 +156,7 @@ fn slotsMain(io: std.Io, args: anytype, out_path: []const u8) !void {
             defer tp.deinit(gpa);
             if (tp.nslots > 64) continue;
             sstats.patterns += 1;
-            var bt = try new.Regex.compileWithOptions(gpa, pat, .{ .case_insensitive = f.i, .multiline = f.m, .dot_all = f.s, .force_tier = .expert });
+            var bt = try new.Regex.compileWithOptions(gpa, pat, .{ .case_insensitive = f.i, .multiline = f.m, .dot_all = f.s, .force_tier = .expert, .t2_jit = false });
             defer bt.deinit();
             const pat16 = try new.internal.subject.utf16FromWtf8(gpa, pat);
             defer gpa.free(pat16);
