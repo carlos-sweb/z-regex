@@ -252,9 +252,23 @@ against V8, Rust regex, PCRE2, zig-regex and zoptia0regex.
 ```sh
 zig build                  # shared library with the C ABI (zig-out/lib)
 zig build test             # unit and integration tests (also -Doptimize=ReleaseSafe)
+zig build test -Djit=false # verify interpreter-only build without native JIT
 zig build check-layers     # module layering: lint, forced analysis, canaries
 zig build bench            # performance baseline (ReleaseFast)
 ```
+
+### Tier 2 native JIT
+
+The Tier 2 backtracker JIT is **enabled by default** (`-Djit=true`) on supported targets:
+
+- **`x86_64`**: Linux, macOS, Windows
+- **`aarch64`**: Linux, macOS (Apple Silicon), Windows
+- **`riscv64`**: Linux
+
+On any other target (such as `wasm32` or BSDs), JIT emission is compiled out automatically
+and Tier 2 runs on the portable bytecode interpreter with identical semantics. Consumers do
+not need to pass any option to enable the JIT; to opt out explicitly, pass `-Djit=false` on
+the command line or `.jit = false` to `b.dependency("zregex", .{ .target = target, .optimize = optimize, .jit = false })`.
 
 The Zig 0.16 → 0.17 migration has three documented performance gaps;
 no experimental performance workaround is retained. See
