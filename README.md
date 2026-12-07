@@ -2,6 +2,8 @@
 
 An ECMA-262 regular expression engine in Zig, independent of the JavaScript engine that uses it.
 
+[Benchmark results](https://carlos-sweb.github.io/z-regex/) against V8, the regex crate, and PCRE2.
+
 [![Zig 0.17+](https://img.shields.io/badge/zig-0.17%2B-orange)](https://ziglang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![test262](https://img.shields.io/badge/test262-3383%2F3387%20run%2C%20451%20skipped-blue)](#compatibility)
