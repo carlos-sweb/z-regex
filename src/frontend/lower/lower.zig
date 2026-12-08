@@ -110,17 +110,29 @@ pub const Frontend = struct {
 /// `names` (index -> name of each named group) is borrowed. `lex` says which
 /// case folding `i` means (F5b).
 pub fn lower(arena: Allocator, root: *const AstNode, flags: hir.Flags, names: []const GroupName, lex: LexOptions) LowerError!*const Node {
-    const fold: ?casefold.FoldMode = if (!flags.ignore_case) null else if (lex.unicode or lex.v) .unicode else .legacy;
-    var l: Lowerer = .{ .arena = arena, .flags = flags, .names = names, .fold = fold, .v_fold = flags.ignore_case and lex.v };
+    const unicode_mode = lex.unicode or lex.v;
+    const fold: ?casefold.FoldMode = if (!flags.ignore_case) null else if (unicode_mode) .unicode else .legacy;
+    var l: Lowerer = .{
+        .arena = arena,
+        .flags = flags,
+        .names = names,
+        .unicode_mode = unicode_mode,
+        .v_mode = lex.v,
+        .fold = fold,
+        .v_fold = flags.ignore_case and lex.v,
+    };
     const body = try l.lowerNode(root);
     return l.make(.{ .modifier_scope = .{ .flags = flags, .body = body } });
 }
 
 const Lowerer = struct {
     arena: Allocator,
-    /// The flags of the scope being lowered (only the root scope in F2c).
+    /// The flags of the scope being lowered (root or nested `modifier_group`).
     flags: hir.Flags,
     names: []const GroupName,
+    /// Pattern-wide grammar modes (`u`/`v`), invariant across modifier scopes.
+    unicode_mode: bool = false,
+    v_mode: bool = false,
     /// F5b's folding under `i` (null without `i`; `unicode` under `v` too
     /// since F7c-0).
     fold: ?casefold.FoldMode = null,
@@ -148,6 +160,7 @@ const Lowerer = struct {
             .alternation => self.lowerAlternation(n),
             .group => self.lowerGroup(n),
             .non_capturing_group => self.lowerNode(try only(n)),
+            .modifier_group => self.lowerModifierGroup(n),
             .star, .plus, .question, .repeat, .lazy_star, .lazy_plus, .lazy_question, .lazy_repeat, .possessive_star, .possessive_plus, .possessive_question => self.repeat(n),
             .lookahead, .negative_lookahead, .lookbehind, .negative_lookbehind => self.look(n),
             else => self.lowerLeaf(n),
@@ -197,6 +210,32 @@ const Lowerer = struct {
     fn lowerGroup(self: *Lowerer, n: *const AstNode) LowerError!*const Node {
         const body = try self.lowerNode(try only(n));
         return self.make(.{ .capture = .{ .index = n.group_index, .name = self.nameOf(n.group_index), .body = body } });
+    }
+
+    fn lowerModifierGroup(self: *Lowerer, n: *const AstNode) LowerError!*const Node {
+        var next_flags = self.flags;
+        if (n.mod_add & 1 != 0) next_flags.ignore_case = true;
+        if (n.mod_add & 2 != 0) next_flags.multiline = true;
+        if (n.mod_add & 4 != 0) next_flags.dot_all = true;
+        if (n.mod_remove & 1 != 0) next_flags.ignore_case = false;
+        if (n.mod_remove & 2 != 0) next_flags.multiline = false;
+        if (n.mod_remove & 4 != 0) next_flags.dot_all = false;
+
+        const saved_flags = self.flags;
+        const saved_fold = self.fold;
+        const saved_v_fold = self.v_fold;
+        self.flags = next_flags;
+        self.fold = if (!next_flags.ignore_case) null else if (self.unicode_mode) .unicode else .legacy;
+        self.v_fold = next_flags.ignore_case and self.v_mode;
+        defer {
+            self.flags = saved_flags;
+            self.fold = saved_fold;
+            self.v_fold = saved_v_fold;
+        }
+
+        const body = try self.lowerNode(try only(n));
+        if (body.* == .empty or std.meta.eql(next_flags, saved_flags)) return body;
+        return self.make(.{ .modifier_scope = .{ .flags = next_flags, .body = body } });
     }
 
     fn maxOf(n: *const AstNode) ?u32 {

@@ -315,6 +315,19 @@ pub const max_insts_for_dfa = 2000;
 /// above `max_insts_for_dfa` instructions.
 pub fn build(gpa: Allocator, prog: *const Program, mode: Mode) Allocator.Error!?*const Dfa {
     if (prog.insts.len > max_insts_for_dfa) return null;
+    // Under `u`/`v`, `\b` in a case-sensitive scope and `\b` in an `i` scope
+    // disagree on U+017F / U+212A, which a single 4-context DFA cannot split:
+    // fall back to the Pike VM (per-instruction `holds`).
+    if (mode == .code_point) {
+        var has_wb_cs = false;
+        var has_wb_ci = false;
+        for (prog.insts) |inst| if (inst == .assert) switch (inst.assert) {
+            .word_boundary, .not_word_boundary => has_wb_cs = true,
+            .word_boundary_ci, .not_word_boundary_ci => has_wb_ci = true,
+            else => {},
+        };
+        if (has_wb_cs and has_wb_ci) return null;
+    }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -651,8 +664,8 @@ fn holds(a: anytype, left: u8, right: u8) bool {
         .text_end => right == edge,
         .line_start => left == edge or left == line,
         .line_end => right == edge or right == line,
-        .word_boundary => (left == wordc) != (right == wordc),
-        .not_word_boundary => (left == wordc) == (right == wordc),
+        .word_boundary, .word_boundary_ci => (left == wordc) != (right == wordc),
+        .not_word_boundary, .not_word_boundary_ci => (left == wordc) == (right == wordc),
     };
 }
 

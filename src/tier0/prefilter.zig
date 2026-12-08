@@ -190,12 +190,15 @@ pub fn dfaSkip(pf: *const Prefilter) DfaSkip {
     };
 }
 
-/// The root scope's body and flags.
+/// The innermost body and effective flags after unwrapping leading modifier scopes.
 fn body(root: *const hir.Node) struct { *const hir.Node, hir.Flags } {
-    return switch (root.*) {
-        .modifier_scope => |m| .{ m.body, m.flags },
-        else => .{ root, .{} },
-    };
+    var node = root;
+    var flags: hir.Flags = .{};
+    while (node.* == .modifier_scope) {
+        flags = node.modifier_scope.flags;
+        node = node.modifier_scope.body;
+    }
+    return .{ node, flags };
 }
 
 fn literalOf(gpa: Allocator, root: *const hir.Node) Allocator.Error!?Literal {

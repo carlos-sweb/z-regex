@@ -237,6 +237,14 @@ pub const Opcode = enum(u8) {
     /// Format: [STRING_END]
     STRING_END = 0x45,
 
+    /// Assert word boundary (\b) inside a case-insensitive scope (extended WordCharacters under u/v)
+    /// Format: [WORD_BOUNDARY_CI]
+    WORD_BOUNDARY_CI = 0x46,
+
+    /// Assert non-word boundary (\B) inside a case-insensitive scope (extended WordCharacters under u/v)
+    /// Format: [NOT_WORD_BOUNDARY_CI]
+    NOT_WORD_BOUNDARY_CI = 0x47,
+
     // =========================================================================
     // Lookaround (0x50-0x5F)
     // =========================================================================
@@ -338,7 +346,7 @@ pub const Opcode = enum(u8) {
             .MATCH, .GOTO, .SPLIT, .SPLIT_GREEDY, .SPLIT_LAZY, .SPLIT_POSSESSIVE => .control_flow,
             .SAVE_START, .SAVE_END, .SAVE_START_NAMED, .SAVE_END_NAMED, .CLEAR_CAPTURE, .REPEAT_MARK, .REPEAT_CHECK => .capture,
             .BACK_REF, .BACK_REF_I, .BACK_REF_B, .BACK_REF_I_B => .backreference,
-            .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .STRING_START, .STRING_END => .assertion,
+            .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .WORD_BOUNDARY_CI, .NOT_WORD_BOUNDARY_CI, .STRING_START, .STRING_END => .assertion,
             .LOOKAHEAD, .NEGATIVE_LOOKAHEAD, .LOOKBEHIND_FIXED, .NEGATIVE_LOOKBEHIND_FIXED, .LOOKBEHIND, .NEGATIVE_LOOKBEHIND, .LOOKAHEAD_END, .LOOKBEHIND_END => .lookaround,
             .PUSH_POS, .CHECK_POS => .special,
             .RESERVED_02, .RESERVED_16, _ => .unknown,
@@ -349,7 +357,7 @@ pub const Opcode = enum(u8) {
     pub fn size(self: Opcode) u8 {
         return switch (self) {
             // 1 byte (opcode only)
-            .CHAR, .CHAR_ANY, .MATCH, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .STRING_START, .STRING_END, .LOOKAHEAD_END, .LOOKBEHIND_END, .PUSH_POS, .CHECK_POS, .CHAR_B, .CHAR_ANY_B => 1,
+            .CHAR, .CHAR_ANY, .MATCH, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .WORD_BOUNDARY_CI, .NOT_WORD_BOUNDARY_CI, .STRING_START, .STRING_END, .LOOKAHEAD_END, .LOOKBEHIND_END, .PUSH_POS, .CHECK_POS, .CHAR_B, .CHAR_ANY_B => 1,
 
             // 3 bytes (opcode + u16 capture group, D9)
             .SAVE_START, .SAVE_END, .BACK_REF, .BACK_REF_I, .BACK_REF_B, .BACK_REF_I_B, .CLEAR_CAPTURE, .REPEAT_MARK, .REPEAT_CHECK => 3,

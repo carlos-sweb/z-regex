@@ -22,6 +22,9 @@ pub const Assert = enum {
     /// `\b` (ASCII word characters, as in ECMA-262 without `u`+`i`).
     word_boundary,
     not_word_boundary,
+    /// `\b` / `\B` in a case-insensitive scope (extended WordCharacters under `u`/`v`).
+    word_boundary_ci,
+    not_word_boundary_ci,
 };
 
 pub const Inst = union(enum) {

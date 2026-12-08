@@ -1114,13 +1114,16 @@ test "error name: zregex_named_group_index records InvalidGroup" {
     try expectLastError(.ZREGEXP_OK, "");
 }
 
-test "a backward lookbehind under v and RegExp modifiers are ZREGEXP_ERROR_UNSUPPORTED (E0)" {
+test "a backward lookbehind under v is ZREGEXP_ERROR_UNSUPPORTED (E0) and RegExp modifiers compile" {
     var opts = std.mem.zeroes(ZRegexOptions);
     opts.v = true;
     try std.testing.expect(zregex_compile("(?<=a+)b", &opts) == null);
     try expectLastError(.ZREGEXP_ERROR_UNSUPPORTED, "UnsupportedFeature");
-    try std.testing.expect(zregex_compile("(?i:a)", null) == null);
-    try expectLastError(.ZREGEXP_ERROR_UNSUPPORTED, "UnsupportedFeature");
+    const re = zregex_compile("(?i:a)", null).?;
+    defer zregex_free(re);
+    var slots: [2]usize = undefined;
+    try std.testing.expectEqual(@as(c_int, 1), zregex_exec_wtf8(re, "A", 1, 0, false, &slots, slots.len));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, &slots);
 }
 
 test "a lookaround inside a backward lookbehind is ZREGEXP_ERROR_UNSUPPORTED (F6b(3))" {

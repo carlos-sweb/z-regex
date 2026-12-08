@@ -722,8 +722,10 @@ pub fn BacktrackerFor(comptime Unit: type) type {
                 .STRING_END => if (pos != self.core.input.len) return false,
                 .LINE_START => if (!(pos == 0 or self.core.lineTerminatorEndsAt(pos))) return false,
                 .LINE_END => if (!(pos == self.core.input.len or self.core.isLineTerminatorAt(pos))) return false,
-                .WORD_BOUNDARY => if (!self.core.isWordBoundary(pos)) return false,
-                .NOT_WORD_BOUNDARY => if (self.core.isWordBoundary(pos)) return false,
+                .WORD_BOUNDARY => if (!self.core.isWordBoundary(pos, false)) return false,
+                .NOT_WORD_BOUNDARY => if (self.core.isWordBoundary(pos, false)) return false,
+                .WORD_BOUNDARY_CI => if (!self.core.isWordBoundary(pos, true)) return false,
+                .NOT_WORD_BOUNDARY_CI => if (self.core.isWordBoundary(pos, true)) return false,
 
                 .SAVE_START_NAMED, .SAVE_END_NAMED, .PUSH_POS, .CHECK_POS => return false,
 

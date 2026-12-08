@@ -487,6 +487,7 @@ pub const Parser = struct {
             .lookahead_start,
             .negative_lookahead_start,
             .non_capturing_group_start,
+            .modifiers_group_start,
             .lookbehind_start,
             .negative_lookbehind_start,
             => self.parseGroupAtom(),
@@ -501,6 +502,8 @@ pub const Parser = struct {
     /// `noinline` helpers.
     fn parseGroupAtom(self: *Self) ParseError!*Node {
         const kind = self.current_token.type;
+        const mod_add = self.current_token.mod_add;
+        const mod_remove = self.current_token.mod_remove;
         const group_index: u16 = switch (kind) {
             .lparen => try self.nextGroupIndex(),
             .named_group_start => try self.registerNamedGroup(),
@@ -519,6 +522,7 @@ pub const Parser = struct {
             .lparen, .named_group_start => Node.createGroup(self.allocator, inner, group_index),
             // Non-capturing groups don't take a group index.
             .non_capturing_group_start => Node.createNonCapturingGroup(self.allocator, inner),
+            .modifiers_group_start => Node.createModifierGroup(self.allocator, inner, mod_add, mod_remove),
             .lookahead_start => Node.createLookahead(self.allocator, inner, false),
             .negative_lookahead_start => Node.createLookahead(self.allocator, inner, true),
             .lookbehind_start => Node.createLookbehind(self.allocator, inner, false),

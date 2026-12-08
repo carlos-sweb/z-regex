@@ -349,7 +349,7 @@ fn Emitter(comptime backend: Backend) type {
                 .SAVE_START, .SAVE_END, .CLEAR_CAPTURE, .REPEAT_MARK, .REPEAT_CHECK => {
                     return emitCaptureOp(ctx, inst);
                 },
-                .STRING_START, .STRING_END, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY => {
+                .STRING_START, .STRING_END, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .WORD_BOUNDARY_CI, .NOT_WORD_BOUNDARY_CI => {
                     try emitAssertionOp(Unit, ctx, inst.opcode);
                     return true;
                 },
@@ -629,7 +629,7 @@ fn Emitter(comptime backend: Backend) type {
                     try emitAssertionSlowCall(Unit, m, 1, ctx.backtrack_dispatch);
                     m.bind(ok_lbl);
                 },
-                .WORD_BOUNDARY, .NOT_WORD_BOUNDARY => {
+                .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .WORD_BOUNDARY_CI, .NOT_WORD_BOUNDARY_CI => {
                     const wbmp = ctx.word_bmp_id orelse blk: {
                         const id = try m.addData(&ASCII_WORD_BITMAP, 16);
                         ctx.word_bmp_id = id;
@@ -654,11 +654,18 @@ fn Emitter(comptime backend: Backend) type {
                     try m.bitTestDataToBool(wbmp, .t0, .t2);
 
                     m.bind(cmp_lbl);
-                    try m.branchCmp32(if (op == .WORD_BOUNDARY) .eq else .ne, .t1, .t2, ctx.backtrack_dispatch);
+                    const is_wb = (op == .WORD_BOUNDARY or op == .WORD_BOUNDARY_CI);
+                    try m.branchCmp32(if (is_wb) .eq else .ne, .t1, .t2, ctx.backtrack_dispatch);
                     try m.jmp(ok_lbl);
 
                     m.bind(slow_lbl);
-                    const kind: u32 = if (op == .WORD_BOUNDARY) 2 else 3;
+                    const kind: u32 = switch (op) {
+                        .WORD_BOUNDARY => 2,
+                        .NOT_WORD_BOUNDARY => 3,
+                        .WORD_BOUNDARY_CI => 4,
+                        .NOT_WORD_BOUNDARY_CI => 5,
+                        else => unreachable,
+                    };
                     try emitAssertionSlowCall(Unit, m, kind, ctx.backtrack_dispatch);
                     m.bind(ok_lbl);
                 },

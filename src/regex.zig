@@ -163,7 +163,7 @@ pub const RegexError = parser_mod.ParseError || generator_mod.CodegenError || Al
     IncompatibleFlags,
     /// A valid pattern this engine can't run yet: a lookbehind matched
     /// backward (variable length, captures or backreferences inside) under
-    /// `u`/`v` or with a lookaround inside, RegExp modifiers, and (in a
+    /// `u`/`v` or with a lookaround inside, and (in a
     /// build with `-Dproperties_of_strings=false`) a property of strings
     /// other than `Emoji_Keycap_Sequence` under `v`. Valid syntax that isn't
     /// implemented is
@@ -3653,4 +3653,234 @@ test "Regex: v flag off (default) keeps -- and && as ordinary literal characters
     var re = try Regex.compile(allocator, "[a-c-]");
     defer re.deinit();
     try std.testing.expect(try re.test_("-"));
+}
+
+fn hasMatch(re: Regex, input: []const u8) !bool {
+    const m = try re.find(input);
+    defer if (m) |mm| mm.deinit();
+    return m != null;
+}
+
+test "Regex: ES2025 RegExp modifiers (i, m, s add/remove, nesting, empty)" {
+    const allocator = std.testing.allocator;
+
+    // Add / remove ignoreCase (`i`)
+    {
+        var re = try Regex.compile(allocator, "(?i:a)b");
+        defer re.deinit();
+        try std.testing.expect(try re.test_("ab"));
+        try std.testing.expect(try re.test_("Ab"));
+        try std.testing.expect(!try re.test_("aB"));
+        try std.testing.expect(!try re.test_("AB"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-i:a)b", .{ .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(try re.test_("ab"));
+        try std.testing.expect(try re.test_("aB"));
+        try std.testing.expect(!try re.test_("Ab"));
+        try std.testing.expect(!try re.test_("AB"));
+    }
+    // Trailing dash `(?i-:...)` (add non-empty, remove empty) is valid ES2025
+    {
+        var re = try Regex.compile(allocator, "(?i-:a)b");
+        defer re.deinit();
+        try std.testing.expect(try re.test_("Ab"));
+        try std.testing.expect(!try re.test_("aB"));
+    }
+    // Nested shadowing + alternation isolation
+    {
+        var re = try Regex.compile(allocator, "(?i:a(?-i:b)c)");
+        defer re.deinit();
+        try std.testing.expect(try re.test_("AbC"));
+        try std.testing.expect(!try re.test_("ABC"));
+    }
+    {
+        var re = try Regex.compile(allocator, "(?i:a)|b");
+        defer re.deinit();
+        try std.testing.expect(try re.test_("A"));
+        try std.testing.expect(try re.test_("b"));
+        try std.testing.expect(!try re.test_("B"));
+    }
+    // Add / remove multiline (`m`)
+    {
+        var re = try Regex.compile(allocator, "(?m:^b$)");
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "a\nb\nc"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-m:^b$)", .{ .multiline = true });
+        defer re.deinit();
+        try std.testing.expect(!try hasMatch(re, "a\nb\nc"));
+        try std.testing.expect(try hasMatch(re, "b"));
+    }
+    // Add / remove dotAll (`s`)
+    {
+        var re = try Regex.compile(allocator, "(?s:.)(.)");
+        defer re.deinit();
+        try std.testing.expect(try re.test_("\nx"));
+        try std.testing.expect(!try re.test_("\n\n"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-s:.)", .{ .dot_all = true });
+        defer re.deinit();
+        try std.testing.expect(!try re.test_("\n"));
+        try std.testing.expect(try re.test_("x"));
+    }
+    // Combined add & remove + empty body + non-capturing group numbering
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?i-ms:^a.)(?i:)(b)$", .{ .multiline = true, .dot_all = true });
+        defer re.deinit();
+        try std.testing.expect(!try hasMatch(re, "x\nAxb"));
+        try std.testing.expect(!try hasMatch(re, "A\nb"));
+        const m = (try re.find("Axb")).?;
+        defer m.deinit();
+        try std.testing.expectEqualStrings("b", m.getCapture(1, "Axb").?);
+    }
+    // Invalid modifier headers must fail to compile (SyntaxError)
+    for ([_][]const u8{ "(?-:a)", "(?ii:a)", "(?-ii:a)", "(?i-i:a)", "(?i--m:a)", "(?x:a)", "(?g:a)", "(?u:a)", "(?i)" }) |bad| {
+        try std.testing.expectError(error.UnexpectedToken, Regex.compile(allocator, bad));
+    }
+}
+
+test "Regex: ES2025 RegExp modifiers affect \\b/\\B, \\w/\\W, \\p/\\P, backrefs, and lookarounds" {
+    const allocator = std.testing.allocator;
+    const long_s = "\u{017f}"; // LATIN SMALL LETTER LONG S
+    const kelvin = "\u{212a}"; // KELVIN SIGN
+
+    // \b / \B under /u: add i -> U+017F & U+212A become word chars; remove i -> non-word
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?i:\\b)", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, long_s));
+        try std.testing.expect(try hasMatch(re, kelvin));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-i:\\b)", .{ .unicode = true, .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(!try hasMatch(re, long_s));
+        try std.testing.expect(!try hasMatch(re, kelvin));
+        try std.testing.expect(try hasMatch(re, "s"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?i:\\B)", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "a" ++ long_s));
+        try std.testing.expect(try hasMatch(re, "a" ++ kelvin));
+        try std.testing.expect(!try hasMatch(re, long_s));
+        try std.testing.expect(!try hasMatch(re, kelvin));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "a(?-i:\\B)" ++ long_s, .{ .unicode = true, .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(!try hasMatch(re, "a" ++ long_s));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "a(?i:\\B)" ++ long_s, .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "a" ++ long_s));
+    }
+    // Mixed \b (case-sensitive and case-insensitive) in the same /u pattern (PikeVM fallback)
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?i:\\b)." ++ "(?-i:\\b)", .{ .unicode = true });
+        defer re.deinit();
+        // On long_s: start has (?i:\b) true (long_s is word under iu), end has (?-i:\b) false (long_s is non-word without i)
+        try std.testing.expect(!try hasMatch(re, long_s));
+        // On "s": both boundaries are true
+        try std.testing.expect(try hasMatch(re, "s"));
+        // On long_s ++ "a": pos 0 (?i:\b) true, '.' eats long_s, pos 2 (between long_s and 'a') (?-i:\b) true!
+        try std.testing.expect(try hasMatch(re, long_s ++ "a"));
+    }
+    // \b / \B inside Tier 2 / JIT (forced via backref)
+    {
+        var re = try Regex.compileWithOptions(allocator, "(a)(?i:\\b)\\1", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(!try hasMatch(re, "aa"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "([a-z])(?i:\\B" ++ long_s ++ ")\\1", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "a" ++ long_s ++ "a"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "([a-z])(?-i:\\B" ++ long_s ++ ")\\1", .{ .unicode = true, .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(!try hasMatch(re, "a" ++ long_s ++ "a"));
+    }
+    // \w / \W and \p{Lu} / \P{Lu} under /u
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?i:\\w)", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try re.test_(long_s));
+        try std.testing.expect(try re.test_(kelvin));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-i:\\w)", .{ .unicode = true, .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(!try re.test_(long_s));
+        try std.testing.expect(!try re.test_(kelvin));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?i:\\p{Lu})", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try re.test_("a"));
+        try std.testing.expect(try re.test_("A"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-i:\\p{Lu})", .{ .unicode = true, .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(!try re.test_("a"));
+        try std.testing.expect(try re.test_("A"));
+    }
+    {
+        // Under /u, \P{Lu} complements first (includes 'a', excludes 'A') and
+        // then folds under `i`, so both 'a' and 'A' match.
+        var re = try Regex.compileWithOptions(allocator, "(?i:\\P{Lu})", .{ .unicode = true });
+        defer re.deinit();
+        try std.testing.expect(try re.test_("a"));
+        try std.testing.expect(try re.test_("A"));
+        try std.testing.expect(try re.test_("1"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?-i:\\P{Lu})", .{ .unicode = true, .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(try re.test_("a"));
+        try std.testing.expect(!try re.test_("A"));
+        try std.testing.expect(try re.test_("1"));
+    }
+    // Backreferences: scoped case sensitivity
+    {
+        var re = try Regex.compile(allocator, "(a)(?i:\\1)");
+        defer re.deinit();
+        try std.testing.expect(try re.test_("aA"));
+        try std.testing.expect(try re.test_("aa"));
+        try std.testing.expect(!try re.test_("Aa"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(a)(?-i:\\1)", .{ .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(try re.test_("aa"));
+        try std.testing.expect(try re.test_("AA"));
+        try std.testing.expect(!try re.test_("aA"));
+        try std.testing.expect(!try re.test_("Aa"));
+    }
+    // Lookarounds (lookahead, fixed lookbehind, variable backward lookbehind)
+    {
+        var re = try Regex.compile(allocator, "(?=(?i:a))A");
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "A"));
+        try std.testing.expect(!try hasMatch(re, "a"));
+    }
+    {
+        var re = try Regex.compile(allocator, "(?<=(?i:a))b");
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "Ab"));
+        try std.testing.expect(try hasMatch(re, "ab"));
+    }
+    {
+        var re = try Regex.compileWithOptions(allocator, "(?<=(?-i:a+))b", .{ .case_insensitive = true });
+        defer re.deinit();
+        try std.testing.expect(try hasMatch(re, "ab"));
+        try std.testing.expect(!try hasMatch(re, "Ab"));
+    }
 }

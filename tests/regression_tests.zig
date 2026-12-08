@@ -572,7 +572,7 @@ fn compileOrError(pattern: []const u8) zregex.RegexError!void {
 
 test "F7c-3: RegexError names compile's errors" {
     try compileOrError("a+");
-    try testing.expectError(error.UnsupportedFeature, compileOrError("(?i:a)"));
+    try testing.expectError(error.UnsupportedFeature, compileOrError("(?<=(?=a)b+)c"));
     const e: zregex.RegexError = error.UnsupportedFeature;
     try testing.expect(e == error.UnsupportedFeature);
 }
@@ -1492,13 +1492,11 @@ test "F5c 2c-a: the properties of strings under v" {
 test "E0: valid syntax that isn't implemented is UnsupportedFeature, never a wrong result" {
     // Every row: V8 12.4 accepts the pattern. (`\q{...}`, which until
     // E0 read `\q` as the letter q, compiles since F5c 2a; the properties
-    // of strings since F5c 2b and 2c-a.)
+    // of strings since F5c 2b and 2c-a; RegExp modifiers since v0.9.6.)
     const v: zregex.CompileOptions = .{ .v = true };
     const cases = [_]struct { []const u8, zregex.CompileOptions }{
         .{ "(?<=a+)b", v }, // a lookbehind matched backward under `v`
-        .{ "(?i:a)", .{} }, // RegExp modifiers (ES2025)
-        .{ "(?-m:^a)", .{ .multiline = true } },
-        .{ "(?i-s:a.)", .{ .unicode = true } },
+        .{ "(?<=(?=a)b+)c", .{} }, // a lookaround inside a backward lookbehind
     };
     for (cases) |c| {
         try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(testing.allocator, c[0], c[1]));

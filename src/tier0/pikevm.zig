@@ -605,14 +605,16 @@ pub fn Vm(comptime Unit: type) type {
                 .text_end => pos == self.input.len,
                 .line_start => pos == 0 or (if (self.decodeBefore(pos)) |d| isLineTerminator(d.value) else false),
                 .line_end => pos == self.input.len or (if (self.decodeAt(pos)) |d| isLineTerminator(d.value) else false),
-                .word_boundary => self.isWordBoundary(pos),
-                .not_word_boundary => !self.isWordBoundary(pos),
+                .word_boundary => self.isWordBoundary(pos, false),
+                .not_word_boundary => !self.isWordBoundary(pos, false),
+                .word_boundary_ci => self.isWordBoundary(pos, true),
+                .not_word_boundary_ci => !self.isWordBoundary(pos, true),
             };
         }
 
-        fn isWordBoundary(self: Self, pos: usize) bool {
+        fn isWordBoundary(self: Self, pos: usize, ci: bool) bool {
             // WordCharacters (`ir.word`): extended under `u`/`v` + `i`.
-            const extended = self.prog.word_ci and self.mode == .code_point;
+            const extended = ci and self.mode == .code_point;
             const before = if (self.decodeBefore(pos)) |d| word.isWordChar(d.value, extended) else false;
             const after = if (self.decodeAt(pos)) |d| word.isWordChar(d.value, extended) else false;
             return before != after;

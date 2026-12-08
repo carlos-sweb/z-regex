@@ -40,6 +40,11 @@
 # unescaped `( ) { } / |` and a doubled reserved punctuator (`!!`, `^^`, ...)
 # are InvalidClassSetOperand under `v`: 2 of 699 outcomes changed, exactly
 # `[-a]+` and `^[\s\d\w-]+$` under `v`, both a SyntaxError in V8.
+#
+# v0.9.6 (ES2025 RegExp modifiers): `\b`/`\B` under an `ignore_case` scope emit
+# WORD_BOUNDARY_CI / NOT_WORD_BOUNDARY_CI so per-scope `(?i:\b)` and `(?-i:\b)`
+# can coexist under `/u`: 2 of 699 outcomes changed (`/\Bo\B/i`, `/[^o]t\b/i`),
+# identical semantics.
 1f65ed2fc157c741		5b2f5d	[/]
 0dcc096902c1f92d		5b2f2f5d	[//]
 a26f4e06b953761a		28612a29625c312b	(a*)b\\1+
@@ -114,11 +119,11 @@ d091f075110cdb4a		5e2e2a3f24	^.*?$
 e224a906bc99d565		5c425c77	\\B\\w
 9b8917d02e50a866		5c775c42	\\w\\B
 2f690a3c7eecc8cb		5c425c775c42	\\B\\w\\B
-62b0122ade62fd16	i	5c426f5c42	\\Bo\\B
+3af78a0dda4e7b07	i	5c426f5c42	\\Bo\\B
 73b9a70a601defc9		5b662d7a5d655c42	[f-z]e\\B
 01d8a7f92bb16ef2		5c426576696c5c42	\\Bevil\\B
 0edde7b5438d48b3		5c62726f	\\bro
-2e4cea9dff496088	i	5b5e6f5d745c62	[^o]t\\b
+835e4d8b72a3d71c	i	5b5e6f5d745c62	[^o]t\\b
 657f2eb12968c724		5b5e6f5d745c62	[^o]t\\b
 8f50020b237af3db		5c62736f	\\bso
 22ddbc5acd0e4c65		6f745c62	ot\\b

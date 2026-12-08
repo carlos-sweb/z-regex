@@ -78,7 +78,7 @@ pub fn decodeInstruction(bytecode: []const u8, offset: usize) !Instruction {
     // Decode operands based on opcode
     switch (opcode) {
         // No operands
-        .CHAR, .CHAR_ANY, .MATCH, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .STRING_START, .STRING_END, .LOOKAHEAD_END, .LOOKBEHIND_END, .PUSH_POS, .CHECK_POS, .CHAR_B, .CHAR_ANY_B => {},
+        .CHAR, .CHAR_ANY, .MATCH, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .WORD_BOUNDARY_CI, .NOT_WORD_BOUNDARY_CI, .STRING_START, .STRING_END, .LOOKAHEAD_END, .LOOKBEHIND_END, .PUSH_POS, .CHECK_POS, .CHAR_B, .CHAR_ANY_B => {},
 
         // u16 capture group (D9)
         .SAVE_START, .SAVE_END, .BACK_REF, .BACK_REF_I, .BACK_REF_B, .BACK_REF_I_B, .CLEAR_CAPTURE, .REPEAT_MARK, .REPEAT_CHECK => {
@@ -148,7 +148,7 @@ pub fn encodeInstruction(inst: Instruction, buffer: []u8) !usize {
     // Encode operands based on opcode
     switch (inst.opcode) {
         // No operands
-        .CHAR, .CHAR_ANY, .MATCH, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .STRING_START, .STRING_END, .LOOKAHEAD_END, .LOOKBEHIND_END, .PUSH_POS, .CHECK_POS, .CHAR_B, .CHAR_ANY_B => {},
+        .CHAR, .CHAR_ANY, .MATCH, .LINE_START, .LINE_END, .WORD_BOUNDARY, .NOT_WORD_BOUNDARY, .WORD_BOUNDARY_CI, .NOT_WORD_BOUNDARY_CI, .STRING_START, .STRING_END, .LOOKAHEAD_END, .LOOKBEHIND_END, .PUSH_POS, .CHECK_POS, .CHAR_B, .CHAR_ANY_B => {},
 
         // u16 capture group (D9)
         .SAVE_START, .SAVE_END, .BACK_REF, .BACK_REF_I, .BACK_REF_B, .BACK_REF_I_B, .CLEAR_CAPTURE, .REPEAT_MARK, .REPEAT_CHECK => {

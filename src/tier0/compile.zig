@@ -205,8 +205,11 @@ pub fn compileAccepted(gpa: Allocator, root: *const hir.Node, options: Options) 
         else => {},
     };
     var prog: Program = .{ .insts = insts, .sets = owned_sets, .nslots = if (options.tagged) slotCount(root) else 2, .max_undo = undo };
-    // Flags live in `modifier_scope` nodes, only the root one today.
-    if (root.* == .modifier_scope) prog.word_ci = root.modifier_scope.flags.ignore_case;
+    // Any `\b`/`\B` emitted under an `i` scope enables extended word classes for the DFA.
+    for (insts) |inst| if (inst == .assert and (inst.assert == .word_boundary_ci or inst.assert == .not_word_boundary_ci)) {
+        prog.word_ci = true;
+        break;
+    };
     errdefer prog.deinit(gpa);
     try buildClosures(gpa, &prog);
     if (options.code_point) {
@@ -350,8 +353,8 @@ const Builder = struct {
             .assert => |a| _ = try self.add(.{ .assert = switch (a) {
                 .caret => if (flags.multiline) .line_start else .text_start,
                 .dollar => if (flags.multiline) .line_end else .text_end,
-                .word_boundary => .word_boundary,
-                .not_word_boundary => .not_word_boundary,
+                .word_boundary => if (flags.ignore_case) .word_boundary_ci else .word_boundary,
+                .not_word_boundary => if (flags.ignore_case) .not_word_boundary_ci else .not_word_boundary,
             } }),
             .modifier_scope => |m| try self.emit(m.body, m.flags),
             // `checkTagged` lets captures in only for tagged programs.

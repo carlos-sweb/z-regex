@@ -40,6 +40,7 @@ pub const NodeType = enum {
     // Grouping
     group, // (...) capturing group
     non_capturing_group, // (?:...) non-capturing group
+    modifier_group, // (?ims-ims:...) ES2025 RegExp modifiers group
     alternation, // a|b
 
     // Backreferences
@@ -99,6 +100,10 @@ pub const Node = struct {
     /// complement of the extended WordCharacters (F5b), which folding the
     /// ranges themselves wouldn't give.
     not_word: bool = false,
+
+    /// RegExp modifier flags for `modifier_group` (bit 0 = i, bit 1 = m, bit 2 = s).
+    mod_add: u3 = 0,
+    mod_remove: u3 = 0,
 
     const Self = @This();
 
@@ -313,6 +318,20 @@ pub const Node = struct {
         node.* = .{
             .type = .non_capturing_group,
             .allocator = allocator,
+        };
+        try node.children.append(allocator, child);
+        return node;
+    }
+
+    /// Create a modifier group node `(?ims-ims:...)`
+    pub fn createModifierGroup(allocator: Allocator, child: *Node, mod_add: u3, mod_remove: u3) !*Node {
+        const node = try allocator.create(Node);
+        errdefer allocator.destroy(node);
+        node.* = .{
+            .type = .modifier_group,
+            .allocator = allocator,
+            .mod_add = mod_add,
+            .mod_remove = mod_remove,
         };
         try node.children.append(allocator, child);
         return node;

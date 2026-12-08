@@ -66,6 +66,7 @@ pub const TokenType = enum {
 
     // Non-capturing groups
     non_capturing_group_start, // (?:
+    modifiers_group_start, // (?ims-ims:
 
     // Named capturing groups
     named_group_start, // (?<name>
@@ -110,6 +111,10 @@ pub const Token = struct {
     name_start: usize = 0,
     name_end: usize = 0,
 
+    /// RegExp modifier flags for `modifiers_group_start` (bit 0 = i, bit 1 = m, bit 2 = s)
+    mod_add: u3 = 0,
+    mod_remove: u3 = 0,
+
     /// Create a simple token
     pub fn simple(token_type: TokenType, pos: usize) Token {
         return .{ .type = token_type, .position = pos };
@@ -133,6 +138,11 @@ pub const Token = struct {
     /// Create a named-group-start token `(?<name>`
     pub fn namedGroupStart(name_start: usize, name_end: usize, pos: usize) Token {
         return .{ .type = .named_group_start, .position = pos, .name_start = name_start, .name_end = name_end };
+    }
+
+    /// Create a modifiers-group-start token `(?ims-ims:`
+    pub fn modifiersGroupStart(add: u3, remove: u3, pos: usize) Token {
+        return .{ .type = .modifiers_group_start, .position = pos, .mod_add = add, .mod_remove = remove };
     }
 
     /// Create a named-backreference token `\k<name>`
@@ -434,11 +444,9 @@ pub const Lexer = struct {
                             // Non-capturing group (?:
                             self.pos += 2; // consume '?:'
                             return Token.simple(.non_capturing_group_start, start_pos);
-                        } else if (self.isModifiersGroup(self.pos + 1)) {
-                            // `(?i:`, `(?-m:`, `(?i-s:`: RegExp modifiers
-                            // (ES2025), valid syntax that isn't implemented
-                            // (pending until further notice).
-                            return error.UnsupportedFeature;
+                        } else if (self.parseModifiersGroup(self.pos + 1, start_pos)) |tok| {
+                            // `(?i:`, `(?-m:`, `(?i-s:`: ES2025 RegExp modifiers
+                            return tok;
                         }
                     }
                     // If not recognized, treat as error or regular group
@@ -662,34 +670,39 @@ pub const Lexer = struct {
     /// character; shorthand classes (`\d`, `\D`, `\w`, `\W`, `\s`, `\S`)
     /// are returned as their own tokens so the parser can splice their
     /// members into the enclosing class (see `parser.zig::parseCharClass`).
-    /// Whether `pattern[at..]` starts a RegExp modifiers group's flags:
-    /// `[ims]*(-[ims]*)?:` with at least one flag and none repeated. Other
-    /// shapes (`(?-:`, `(?ii:`, `(?x:`, `(?i)`) are left to the parser's
-    /// SyntaxError.
-    fn isModifiersGroup(self: *const Self, at: usize) bool {
-        var seen: [3]bool = @splat(false);
-        var flags: usize = 0;
+    /// Parse a RegExp modifiers group header starting after `(?`:
+    /// `[ims]*(-[ims]*)?:` with at least one flag and none repeated across
+    /// the add and remove sets. On match, advances `self.pos` past `:` and
+    /// returns the token (bit 0 = i, bit 1 = m, bit 2 = s). Invalid shapes
+    /// (`(?-:`, `(?ii:`, `(?i-i:`, `(?x:`, `(?i)`) return null so the parser
+    /// reports a SyntaxError.
+    fn parseModifiersGroup(self: *Self, at: usize, start_pos: usize) ?Token {
+        var add: u3 = 0;
+        var remove: u3 = 0;
         var dash = false;
         var i = at;
         while (i < self.pattern.len) : (i += 1) {
             const c = self.pattern[i];
-            const idx: usize = switch (c) {
-                'i' => 0,
-                'm' => 1,
-                's' => 2,
+            const bit: u3 = switch (c) {
+                'i' => 1,
+                'm' => 2,
+                's' => 4,
                 '-' => {
-                    if (dash) return false;
+                    if (dash) return null;
                     dash = true;
                     continue;
                 },
-                ':' => return flags > 0,
-                else => return false,
+                ':' => {
+                    if ((add | remove) == 0) return null;
+                    self.pos = i + 1;
+                    return Token.modifiersGroupStart(add, remove, start_pos);
+                },
+                else => return null,
             };
-            if (seen[idx]) return false;
-            seen[idx] = true;
-            flags += 1;
+            if (((add | remove) & bit) != 0) return null;
+            if (dash) remove |= bit else add |= bit;
         }
-        return false;
+        return null;
     }
 
     fn parseClassEscape(self: *Self, start_pos: usize) !Token {

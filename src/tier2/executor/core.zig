@@ -784,8 +784,8 @@ pub fn CoreFor(comptime Unit: type) type {
 
         /// Check if position is at word boundary: WordCharacters
         /// (`ir.word`), extended under `u`/`v` + `i`.
-        pub fn isWordBoundary(self: *const Self, pos: usize) bool {
-            const extended = self.word_fold and self.mode == .code_point;
+        pub fn isWordBoundary(self: *const Self, pos: usize, ci: bool) bool {
+            const extended = ci and self.mode == .code_point;
             const before_is_word = if (self.decodeBefore(pos)) |d| word.isWordChar(d.value, extended) else false;
             const after_is_word = if (self.decodeAt(pos)) |d| word.isWordChar(d.value, extended) else false;
             return before_is_word != after_is_word;

@@ -739,8 +739,8 @@ pub const CodeGenerator = struct {
         const opcode: Opcode = switch (kind) {
             .caret => if (self.flags.multiline) .LINE_START else .STRING_START,
             .dollar => if (self.flags.multiline) .LINE_END else .STRING_END,
-            .word_boundary => .WORD_BOUNDARY,
-            .not_word_boundary => .NOT_WORD_BOUNDARY,
+            .word_boundary => if (self.flags.ignore_case) .WORD_BOUNDARY_CI else .WORD_BOUNDARY,
+            .not_word_boundary => if (self.flags.ignore_case) .NOT_WORD_BOUNDARY_CI else .NOT_WORD_BOUNDARY,
         };
         try self.writer.emitSimple(opcode);
     }

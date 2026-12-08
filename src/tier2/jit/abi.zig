@@ -536,7 +536,8 @@ pub fn HelpersFor(comptime Unit: type) type {
             return checkBackRefImpl(ctx, rt, inputSlice(ctx), @intCast(pos), group, case_insensitive != 0);
         }
 
-        /// `kind`: 0 = LINE_START, 1 = LINE_END, 2 = WORD_BOUNDARY, 3 = NOT_WORD_BOUNDARY.
+        /// `kind`: 0 = LINE_START, 1 = LINE_END, 2 = WORD_BOUNDARY, 3 = NOT_WORD_BOUNDARY,
+        /// 4 = WORD_BOUNDARY_CI, 5 = NOT_WORD_BOUNDARY_CI.
         pub fn checkAssertionSlow(ctx: *JitCtx, kind: u32, pos_u64: u64) callconv(.c) u32 {
             const rt = getRuntime(ctx);
             const input = inputSlice(ctx);
@@ -544,12 +545,12 @@ pub fn HelpersFor(comptime Unit: type) type {
             const ok: bool = switch (kind) {
                 0 => pos == 0 or if (decodeBefore(input, rt.mode, pos)) |d| isLineTerminator(d.value) else false,
                 1 => pos == input.len or if (decodeAt(input, rt.mode, pos)) |d| isLineTerminator(d.value) else false,
-                2, 3 => blk: {
-                    const extended = rt.word_fold and rt.mode == .code_point;
+                2, 3, 4, 5 => blk: {
+                    const extended = (kind >= 4) and rt.mode == .code_point;
                     const before = if (decodeBefore(input, rt.mode, pos)) |d| word.isWordChar(d.value, extended) else false;
                     const after = if (decodeAt(input, rt.mode, pos)) |d| word.isWordChar(d.value, extended) else false;
                     const is_wb = before != after;
-                    break :blk if (kind == 2) is_wb else !is_wb;
+                    break :blk if (kind == 2 or kind == 4) is_wb else !is_wb;
                 },
                 else => false,
             };
