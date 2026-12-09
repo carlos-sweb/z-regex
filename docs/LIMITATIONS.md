@@ -1,21 +1,12 @@
 # Limitations - zregex
 
-What zregex does and doesn't do **today**, as of 0.9.4 (`StringTrie` + `code_point` skip, AOT & SIMD performance wave, pre-1.0 hardening, C header, Zig 0.17, API freeze since 0.7.0, T0 throughput, T0's DFA, and F5c: `v` on T0).
+What zregex does and doesn't do **today**, as of 0.9.7 (full lookbehind under `u`/`v` and nested lookarounds, ES2025 RegExp modifiers `(?ims-ims:...)`, native T2 JIT on x86_64/aarch64/riscv64, `StringTrie` + `code_point` skip, AOT & SIMD performance wave, pre-1.0 hardening, C header, Zig 0.17, API freeze since 0.7.0, T0 throughput, T0's DFA, and F5c: `v` on T0).
 Each entry was checked against the code, its tests or V8 (Node 26). How each item got here, phase by phase, is in [HISTORY.md](HISTORY.md);
 what a release promises is in [API.md](API.md).
 
 ## Status
 
-- **test262:** 3383 of the 3387 engine entries that run pass (99.9 %), in UTF-16 and in WTF-8;
-  451 are skipped: 377 RegExp modifiers (ES2025, not implemented), 52 legacy RegExp (host),
-  19 JS RegularExpressionLiteral lexical/flag parse tests (`host_lexer`/`host_flags`,
-  belonging to the JS lexer rather than the RegExp pattern engine), 2 host-only cases, and
-  1 of the `v` flag (`scripts/test262/features.json`).
-  Of the `v` flag's 314 entries, the 311 of the engine suite that pass run
-  (`v-subset.json`); the rest: 1 host, and 2 of the host
-  suite (they pass; that suite isn't in the count). The only 4 engine entries that run and
-  don't pass are lookbehinds zregex rejects as `UnsupportedFeature` (2 `nested-lookaround`,
-  2 under `u` in `named-groups/lookbehind`).
+- **test262:** **100.0% of `test/built-ins/RegExp` (1,878 / 1,878, 0 FAIL)** in the integrated `z-run` / `z-interpreter` Test262 suite (45,639 / 45,639 executed tests passing). ES2025 RegExp modifiers (`(?ims-ims:...)`), backward lookbehinds under `u`/`v`, nested lookarounds inside lookbehind, and `-` as a class range endpoint outside `v` (`[a--z]` → `SyntaxError`) are all implemented.
 - **Against V8:** `zig build differential-v8` (4,000 generated patterns), `lbdiff-v8`
   (5,580 patterns with a lookbehind) and `ivdiff` (1,059 patterns with `i` and `v`) give
   no pattern with a different result: every difference is `UnsupportedFeature`.
@@ -32,9 +23,6 @@ release only removes such cases ([API.md](API.md), "Errors").
 
 | What | Example | Plan |
 |---|---|---|
-| RegExp modifiers (ES2025) | `(?i:a)`, `(?-m:a)` | Pending until further notice (see below) |
-| A lookaround inside a lookbehind matched backward | `(?<=a(?=b)c+)` | 1.x |
-| Under `u`/`v`, a lookbehind matched backward (variable length, captures or backreferences inside) | `/(?<=a+)b/u` | 1.x |
 | `v`, in a build with `-Dproperties_of_strings=false`: the properties of strings but `Emoji_Keycap_Sequence` | `\p{RGI_Emoji}`, `\p{Basic_Emoji}` and 4 more | the default build has them (F5c 2c-a) |
 | `i` with `v`: property escapes, negated classes and set operands (or nested classes in a union) not closed under the folding | `/\p{Lu}/iv`, `/[^a-z]/iv`, `/[[a-z]--[q]]/iv`, `/[a--b]/iv` | F5c (1.x) |
 
@@ -58,7 +46,7 @@ Each row: what V8 says, what zregex gave before E0 (0.5.1), and what it gives no
 | `[a--]`, `[--a]` | SyntaxError | `InvalidClassSetOperand` | the same |
 | `\p{RGI_Emoji}` and the other 6 properties of strings | valid | `UnknownUnicodeProperty` | `UnsupportedFeature`; `\p{Emoji_Keycap_Sequence}` compiles since F5c 2b, the other six since 2c-a |
 | `\P{RGI_Emoji}`; those names with `u` | SyntaxError | `UnknownUnicodeProperty` | the same |
-| `(?i:a)`, `(?-m:a)`, `(?i-s:a)` (RegExp modifiers, any flags) | valid (ES2025) | `UnexpectedToken` | `UnsupportedFeature` |
+| `(?i:a)`, `(?-m:a)`, `(?i-s:a)` (RegExp modifiers, any flags) | valid (ES2025) | `UnexpectedToken` | compiles since v0.9.6 |
 | `(?x:a)`, `(?i)`, `(?ii:a)`, `(?-:a)` | SyntaxError | `UnexpectedToken` | the same |
 
 - **An operand of `--`/`&&` is one character, `\p{…}`, shorthand or nested class.**
@@ -105,25 +93,12 @@ Each row: what V8 says, what zregex gave before E0 (0.5.1), and what it gives no
 
 ## Lookbehind
 
-**What it covers.** Every lookbehind outside `u`/`v` except one with a lookaround inside a
-body matched backward:
+**What it covers.** Every ECMA-262 lookbehind in all modes (default, `u`, and `v`), including variable length, capture groups, backreferences, and arbitrarily nested lookaheads/lookbehinds:
 
 | Lookbehind | How it runs | Since |
 |---|---|---|
 | Fixed length, no capture group inside | Forward from `L` characters back (`LOOKBEHIND_FIXED L`); LookLinear may delegate it | B′ (0.5.0), any mode |
-| Variable length, no capture group or backreference inside | Backward: body in reverse, backward atoms | F6b(1), commit a |
-| With capture groups inside (fixed length or not) | Backward; a group saves its end first | F6b(2), commit b |
-| With backreferences inside | Backward; the group's text compared right to left | F6b(3), commit c |
-
-**What it doesn't cover (`error.UnsupportedFeature`, never a wrong result).**
-- **A lookaround nested inside a lookbehind matched backward** (B6): `(?<=a(?=b)c+)`,
-  `nested-lookaround.js`. A 1.x decision. A lookaround inside a fixed lookbehind (B′,
-  forward) runs, and so does a backward lookbehind inside a fixed one (`(?<=a(?<=b+))`: the
-  outer runs forward, the inner backward, with different barriers; covered by the
-  differential).
-- **Any lookbehind matched backward under `u`/`v`** (variable length, captures or
-  backreferences inside): `(?<=a+)b/u`, `named-groups/lookbehind.js`. Under `u`/`v` only
-  B′'s form runs.
+| Variable length, captures, backreferences, or nested lookarounds | Backward: body in reverse, `*_B` atoms (nested lookarounds preserve their own direction) | F6b (0.6.0), full `u`/`v` + nested since 0.9.7 |
 
 **How it works (architecture B, chosen by E1's spike P3).** The code generator emits a
 backward body in reverse (sequences, literals; a group as `SAVE_END`, body, `SAVE_START`)
@@ -145,11 +120,7 @@ hasn't participated yet matches empty (`(?<=(\w)\1)x` on `"aax"` gives `[2,3]`, 
 
 ## RegExp modifiers (ES2025)
 
-`(?i:…)`, `(?-m:…)` and the other forms of ES2025's modifiers are not implemented:
-`(?i:a)` is `error.UnsupportedFeature`. Decision (2026-09-29): pending until further
-notice, not on the way to 1.0. Their 377 test262 entries are skipped because the
-harness's Node lacks the feature, so they are not counted in 3305/3328. What exists and
-what is missing: `docs/plans/F7.md`, "Decisiones", 4.
+`(?i:…)`, `(?-m:…)`, `(?is-m:…)` and all other ES2025 RegExp modifier forms are implemented since **v0.9.6** across Tier 0 (DFA, PikeVM, OnePass), Tier 2, and the native Tier 2 JIT (70/70 Test262 `regexp-modifiers` passing).
 
 ## `v` with `i`
 

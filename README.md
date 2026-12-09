@@ -290,24 +290,21 @@ The cross-engine benchmark: `bench/compare/prepare.sh`, then `node bench/compare
 
 ## Limitations
 
-- **T1 is incomplete (F5):** `v` with `i` is `UnsupportedFeature` where `v`'s
-  MaybeSimpleCaseFolding differs from `iu` (LIMITATIONS). `u`, `\p{…}`, case folding and `v`
-  run on T0's VMs.
-- **T2 uses the current backtracker**, bounded by a step budget: a pathological pattern stops
-  with `error.StepLimitExceeded` instead of an answer.
-- **Lookbehind (F6b, v0.6.0):** of fixed length without captures or
-  backreferences inside (29 of the 34 lookbehind patterns in the npm corpus), or outside
-  `u`/`v` any other without a lookaround inside (captures saved and backreferences compared
-  right to left); any other is `error.UnsupportedFeature` (C API
-  `ZREGEXP_ERROR_UNSUPPORTED`). A lookaround inside a backward lookbehind is a 1.x decision.
-  The old 100-character window (D7) is gone.
+- **T1 is mostly complete (F5):** `v` with `i` is `UnsupportedFeature` where `v`'s
+  MaybeSimpleCaseFolding differs from `iu` (see [docs/LIMITATIONS.md](docs/LIMITATIONS.md)).
+  `u`, `\p{…}`, case folding and `v` run on T0's VMs.
+- **T2 uses the backtracker + native JIT**, bounded by a step budget: a pathological pattern
+  stops with `error.StepLimitExceeded` instead of an answer.
+- **Lookbehind (full since v0.9.7):** all ECMA-262 lookbehinds run in all modes (default,
+  `u`, and `v`) — fixed-length forward (`LOOKBEHIND_FIXED`), and variable-length, captures,
+  backreferences, and arbitrarily nested lookarounds matched backward (`*_B`).
+- **RegExp modifiers (ES2025, since v0.9.6):** `(?i:…)`, `(?-m:…)`, `(?is-m:…)` supported
+  across T0, T2, and the native T2 JIT.
 - **Valid syntax that isn't implemented is `error.UnsupportedFeature`** (C API
-  `ZREGEXP_ERROR_UNSUPPORTED`), never a wrong result: a lookbehind matched backward (variable
-  length, captures or backreferences inside) under `u`/`v` or with a lookaround inside,
-  and, in a build with `-Dproperties_of_strings=false`, the properties of strings other
-  than `Emoji_Keycap_Sequence`. The table: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
-- **RegExp modifiers (ES2025)**, `(?i:…)`, `(?-m:…)`: not implemented, pending until further
-  notice; `(?i:a)` is `error.UnsupportedFeature`.
+  `ZREGEXP_ERROR_UNSUPPORTED`), never a wrong result: `v` with `i` on properties/negated
+  classes/set operands not closed under Unicode case folding, and, in a build with
+  `-Dproperties_of_strings=false`, the properties of strings other than
+  `Emoji_Keycap_Sequence`. The table: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 - Patterns with a raw, non-UTF-8 byte (WTF-8 only) stay on the backtracker, as does a tagged
   program over the slot bound.
 
