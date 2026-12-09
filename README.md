@@ -31,7 +31,7 @@ Every pattern is compiled once to a unified HIR and automatically routed at comp
 Requires **Zig 0.17.0+**. Add the dependency:
 
 ```sh
-zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v0.9.7.tar.gz
+zig fetch --save https://github.com/carlos-sweb/z-regex/archive/refs/tags/v1.0.0.tar.gz
 ```
 
 In `build.zig`:
