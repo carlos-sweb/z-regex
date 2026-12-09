@@ -288,30 +288,6 @@ zig build test262          # UTF-16 subjects; test262-wtf8 for WTF-8
 The cross-engine benchmark: `bench/compare/prepare.sh`, then `node bench/compare/run.mjs 10`
 (see [bench/README.md](bench/README.md)).
 
-## Limitations
-
-- **T1 is mostly complete (F5):** `v` with `i` is `UnsupportedFeature` where `v`'s
-  MaybeSimpleCaseFolding differs from `iu` (see [docs/LIMITATIONS.md](docs/LIMITATIONS.md)).
-  `u`, `\p{…}`, case folding and `v` run on T0's VMs.
-- **T2 uses the backtracker + native JIT**, bounded by a step budget: a pathological pattern
-  stops with `error.StepLimitExceeded` instead of an answer.
-- **Lookbehind (full since v0.9.7):** all ECMA-262 lookbehinds run in all modes (default,
-  `u`, and `v`) — fixed-length forward (`LOOKBEHIND_FIXED`), and variable-length, captures,
-  backreferences, and arbitrarily nested lookarounds matched backward (`*_B`).
-- **RegExp modifiers (ES2025, since v0.9.6):** `(?i:…)`, `(?-m:…)`, `(?is-m:…)` supported
-  across T0, T2, and the native T2 JIT.
-- **Valid syntax that isn't implemented is `error.UnsupportedFeature`** (C API
-  `ZREGEXP_ERROR_UNSUPPORTED`), never a wrong result: `v` with `i` on properties/negated
-  classes/set operands not closed under Unicode case folding, and, in a build with
-  `-Dproperties_of_strings=false`, the properties of strings other than
-  `Emoji_Keycap_Sequence`. The table: [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
-- Patterns with a raw, non-UTF-8 byte (WTF-8 only) stay on the backtracker, as does a tagged
-  program over the slot bound.
-
-The full list: [docs/LIMITATIONS.md](docs/LIMITATIONS.md); how each phase got here, with its
-measurements: [docs/HISTORY.md](docs/HISTORY.md). How the engine works:
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
 ## Roadmap
 
 - **T0: done** (F4a, F4b; v0.3.0; v0.3.1 adds the SIMD literal search; v0.3.2 adds `Regex.iterator`).
@@ -374,22 +350,22 @@ measurements: [docs/HISTORY.md](docs/HISTORY.md). How the engine works:
   `<(\w+)>.*?<\/\1>` **3.46×**), validated with `5,893,200` differential JIT runs and
   `DIFFERENCES 0` on all three architectures plus the 19-stage release gate (`GATE-PASS`;
   [release notes](docs/RELEASE_NOTES_v0.9.5.md), [benchmarks](docs/BENCHMARKS.md)).
+- **v0.9.6: ES2025 RegExp Modifiers (`(?ims-ims:...)`).** Lexer/parser/HIR `modifier_scope`
+  with per-scope `i`/`m`/`s` add/remove flags across T0 (DFA, PikeVM, OnePass), T2, and the
+  native T2 JIT (`70/70` Test262 `regexp-modifiers`).
+- **v0.9.7: Full lookbehind (`u`/`v` + nested lookarounds) & hyphen range endpoints.**
+  Removes the remaining `UnsupportedFeature` gaps on backward lookbehinds under `u`/`v` and
+  lookarounds nested inside backward lookbehinds, and fixes `-` as a class range endpoint
+  outside `v` (`[a--z]` → `InvalidCharRange`), reaching **100.0% (`1,878/1,878`, 0 FAIL)**
+  of Test262 `test/built-ins/RegExp`.
 - **To 1.0** ([docs/plans/ROADMAP_1.0.md](docs/plans/ROADMAP_1.0.md)): E0 (v0.5.1) → E1, full
   F6b (v0.6.0) → F7c: API freeze and documentation (v0.7.0, done) → T0 throughput
   (v0.7.1, done) → a DFA for T0 ([docs/plans/T0-A.md](docs/plans/T0-A.md)) and the full
-  benchmark (v0.8.0, done) → F5c, `v` on T0 (v0.9.0, done) → 1–3 months of production use →
-  v1.0.0 with the same API. RegExp modifiers: pending until further notice.
-- **F5, T1 (Unicode):** F5a done (`u` and `\p{…}` on the VM, every UCD property name);
-  F5b done (full case folding under `i`); F5c done in v0.9.0 but for `v` with `i`'s
-  MaybeSimpleCaseFolding (`UnsupportedFeature` where it differs from `iu`).
-- **F6a, T2 without lookbehind: done** (explicit-stack backtracker, capture trail,
-  LookLinear; F6a(1)–(3)).
-- **F6b, lookbehind: closed in v0.6.0.** B′ (fixed length without captures, forward) and
-  matching backward outside `u`/`v` (variable length, captures, backreferences). Not
-  covered, `UnsupportedFeature`: a lookaround inside a backward lookbehind (1.x) and any
-  backward lookbehind under `u`/`v`.
+  benchmark (v0.8.0, done) → F5c, `v` on T0 (v0.9.0, done) → native T2 JIT (v0.9.5, done) →
+  ES2025 modifiers & full lookbehind (v0.9.6–v0.9.7, done) → v1.0.0 with the same API.
 
-No dates. Phases and exit criteria: [docs/REGEX_TIERS_PLAN.md](docs/REGEX_TIERS_PLAN.md).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/HISTORY.md](docs/HISTORY.md),
+[docs/LIMITATIONS.md](docs/LIMITATIONS.md), and [docs/REGEX_TIERS_PLAN.md](docs/REGEX_TIERS_PLAN.md).
 
 
 ## Contributing
