@@ -572,7 +572,7 @@ fn compileOrError(pattern: []const u8) zregex.RegexError!void {
 
 test "F7c-3: RegexError names compile's errors" {
     try compileOrError("a+");
-    try testing.expectError(error.UnsupportedFeature, compileOrError("(?<=(?=a)b+)c"));
+    try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(testing.allocator, "\\p{Lu}", .{ .v = true, .case_insensitive = true }));
     const e: zregex.RegexError = error.UnsupportedFeature;
     try testing.expect(e == error.UnsupportedFeature);
 }
@@ -668,18 +668,35 @@ test "B′: other lookbehinds are error.UnsupportedFeature, after syntax errors"
     // three bytes, U+023A two).
     try expectLookbehind("(?<=\\1(\u{2C65}))x", "i", "\u{23A}\u{2C65}x", &.{ 2, 3, 1, 2 });
     try expectLookbehind("(?<=\\1(\u{23A}))x", "i", "\u{2C65}\u{23A}x", &.{ 2, 3, 1, 2 });
-    // Still unsupported: a lookaround inside a backward body (1.x), and any
-    // backward body under `u`/`v`.
-    for ([_][]const u8{ "(?<=(?=a)b+)c", "(?<=a+(?!b))c" }) |p| {
-        try testing.expectError(error.UnsupportedFeature, zregex.Regex.compile(a, p));
-    }
-    try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(a, "(?<=a+)b", .{ .unicode = true }));
-    try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(a, "(?<=\\1(a))b", .{ .unicode = true }));
+    // Nested lookarounds inside a backward lookbehind (test262 lookBehind/nested-lookaround.js).
+    try expectLookbehind("(?<=ab(?=c)\\wd)\\w\\w", "", "abcdef", &.{ 4, 6 });
+    try expectLookbehind("(?<=a(?=([^a]{2})d)\\w{3})\\w\\w", "", "abcdef", &.{ 4, 6, 1, 3 });
+    try expectLookbehind("(?<=a(?=([bc]{2}(?<!a{2}))d)\\w{3})\\w\\w", "", "abcdef", &.{ 4, 6, 1, 3 });
+    try expectLookbehind("^faaao?(?<=^f[oa]+(?=o))", "", "faaao", &.{ 0, 4 });
+    try expectLookbehind("(?<=a(?=([bc]{2}(?<!a*))d)\\w{3})\\w\\w", "", "abcdef", null);
+    try expectLookbehind("(?<=(?=a)b+)c", "", "abbc", null);
+    try expectLookbehind("(?<=a+(?!b))c", "", "aac", &.{ 2, 3 });
+    // Backward lookbehinds under `u` and `v` (test262 named-groups/lookbehind.js).
+    try expectLookbehind("(?<=a+)b", "u", "aaab", &.{ 3, 4 });
+    try expectLookbehind("(?<=a+)b", "v", "aaab", &.{ 3, 4 });
+    try expectLookbehind("(?<=(?<a>\\w){3})f", "u", "abcdef", &.{ 5, 6, 2, 3 });
+    try expectLookbehind("(?<=(?<a>\\w){4})f", "u", "abcdef", &.{ 5, 6, 1, 2 });
+    try expectLookbehind("(?<=(?<a>\\w)+)f", "u", "abcdef", &.{ 5, 6, 0, 1 });
+    try expectLookbehind("(?<=(?<a>\\w){6})f", "u", "abcdef", null);
+    try expectLookbehind("(?<!(?<a>\\d){3})f", "u", "abcdef", &.{ 5, 6, -1, -1 });
+    try expectLookbehind("(?<!(?<a>\\D){3})f", "u", "abcdef", null);
+    try expectLookbehind("(?<=\\1(a))b", "u", "aab", &.{ 2, 3, 1, 2 });
     // `(?<=\u{1F600}|ab)`: two and two code units without `u`, one and two
-    // code points with it.
-    var cu = try zregex.Regex.compile(a, "(?<=\u{1F600}|ab)c");
-    cu.deinit();
-    try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(a, "(?<=\u{1F600}|ab)c", .{ .unicode = true }));
+    // code points with it. Both compile and match.
+    try expectLookbehind("(?<=\u{1F600}|ab)c", "", "\u{1F600}c", &.{ 2, 3 });
+    try expectLookbehind("(?<=\u{1F600}|ab)c", "u", "\u{1F600}c", &.{ 2, 3 });
+    try expectLookbehind("(?<=\u{1F600}|ab)c", "u", "abc", &.{ 2, 3 });
+    // `[a--z]` is InvalidCharRange outside `v` mode (test262 S15.10.4.1_A9_T3.js).
+    try testing.expectError(error.InvalidCharRange, zregex.Regex.compile(a, "[a--z]"));
+    try testing.expectError(error.InvalidCharRange, zregex.Regex.compileWithOptions(a, "[a--z]", .{ .unicode = true }));
+    try expectLookbehind("[!--z]", "", "'", &.{ 0, 1 });
+    try expectLookbehind("[!--z]", "u", "-", &.{ 0, 1 });
+    try expectLookbehind("[---]", "", "-", &.{ 0, 1 });
     // A quantified lookbehind is a SyntaxError, not an unsupported feature.
     if (zregex.Regex.compile(a, "a(?<=b)*")) |re| {
         re.deinit();
@@ -1492,11 +1509,12 @@ test "F5c 2c-a: the properties of strings under v" {
 test "E0: valid syntax that isn't implemented is UnsupportedFeature, never a wrong result" {
     // Every row: V8 12.4 accepts the pattern. (`\q{...}`, which until
     // E0 read `\q` as the letter q, compiles since F5c 2a; the properties
-    // of strings since F5c 2b and 2c-a; RegExp modifiers since v0.9.6.)
-    const v: zregex.CompileOptions = .{ .v = true };
+    // of strings since F5c 2b and 2c-a; RegExp modifiers since v0.9.6;
+    // backward lookbehinds under u/v and nested lookarounds since v0.9.7.)
+    const iv: zregex.CompileOptions = .{ .v = true, .case_insensitive = true };
     const cases = [_]struct { []const u8, zregex.CompileOptions }{
-        .{ "(?<=a+)b", v }, // a lookbehind matched backward under `v`
-        .{ "(?<=(?=a)b+)c", .{} }, // a lookaround inside a backward lookbehind
+        .{ "\\p{Lu}", iv },
+        .{ "[^a-z]", iv },
     };
     for (cases) |c| {
         try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(testing.allocator, c[0], c[1]));

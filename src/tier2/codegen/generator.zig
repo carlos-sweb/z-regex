@@ -785,16 +785,25 @@ pub const CodeGenerator = struct {
         defer self.backward = saved;
         const body_start = self.writer.offset();
         try self.generateNode(l.body);
-        // The body's atoms become backward atoms (`*_B`: the forward opcode
-        // with the high bit set, same operands), backreferences included
-        // (F6b(3)). `compile` admits no lookaround inside such a body.
+        // The body's direct atoms become backward atoms (`*_B`: the forward
+        // opcode with the high bit set, same operands), backreferences
+        // included (F6b(3)). Any nested lookaround sub-block keeps its own
+        // direction (forward for lookahead/fixed lookbehind, already marked
+        // backward by its own inner `generateLook` for variable lookbehind).
         if (variable) {
             const code = self.writer.code.items;
             var at = body_start;
+            var nested: usize = 0;
             while (at < code.len) {
                 const inst = format.decodeInstruction(code, at) catch return error.InvalidPattern;
-                const cat = inst.opcode.category();
-                if (cat == .character_match or cat == .backreference) code[at] |= 0x80;
+                switch (inst.opcode) {
+                    .LOOKAHEAD, .NEGATIVE_LOOKAHEAD, .LOOKBEHIND_FIXED, .NEGATIVE_LOOKBEHIND_FIXED, .LOOKBEHIND, .NEGATIVE_LOOKBEHIND => nested += 1,
+                    .LOOKAHEAD_END, .LOOKBEHIND_END => nested -= 1,
+                    else => if (nested == 0) {
+                        const cat = inst.opcode.category();
+                        if (cat == .character_match or cat == .backreference) code[at] |= 0x80;
+                    },
+                }
                 at += inst.size;
             }
         }

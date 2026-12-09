@@ -763,7 +763,7 @@ pub fn CoreFor(comptime Unit: type) type {
             // Backward, a group re-entered holds the new end with the
             // previous iteration's start (end <= start): not participated.
             if (cap_end < cap_start) return .{ .matched = true, .end_pos = pos };
-            const decode_mode: Mode = if (case_insensitive) self.mode else .code_unit;
+            const decode_mode: Mode = self.mode;
             const fold_mode: casefold.FoldMode = if (self.mode == .code_point) .unicode else .legacy;
             var cap_pos = cap_end;
             var cur_pos = pos;

@@ -912,8 +912,8 @@ pub const Parser = struct {
                 if (self.check(.hyphen)) {
                     try self.advance(); // consume '-'
 
-                    if (self.isClassCharToken()) {
-                        const last_char = self.classCharValue();
+                    if (self.isClassCharToken() or (!self.lexer.v_mode and self.check(.hyphen))) {
+                        const last_char: u32 = if (self.check(.hyphen)) '-' else self.classCharValue();
                         try self.advance();
 
                         if (last_char < first_char) {
@@ -949,8 +949,8 @@ pub const Parser = struct {
                 try self.advance();
                 if (self.check(.hyphen)) {
                     try self.advance(); // the range operator
-                    if (self.isClassCharToken()) {
-                        const last_char = self.classCharValue();
+                    if (self.isClassCharToken() or self.check(.hyphen)) {
+                        const last_char: u32 = if (self.check(.hyphen)) '-' else self.classCharValue();
                         try self.advance();
                         if (last_char < '-') return error.InvalidCharRange;
                         const range = try Node.createCharRange(self.allocator, '-', last_char);
@@ -1550,6 +1550,45 @@ test "Parser: invalid char range" {
     defer parser.deinit();
 
     try std.testing.expectError(error.InvalidCharRange, parser.parse());
+}
+
+test "Parser: hyphen as range endpoint outside v mode" {
+    // [a--z]: range 'a'..'-' (0x61 > 0x2D) is out of order -> InvalidCharRange.
+    for ([_]bool{ false, true }) |u| {
+        var lexer = Lexer.init("[a--z]");
+        lexer.unicode_mode = u;
+        var parser = try Parser.init(std.testing.allocator, &lexer);
+        defer parser.deinit();
+        try std.testing.expectError(error.InvalidCharRange, parser.parse());
+    }
+    // [!--z]: valid range '!'..'-' followed by literal 'z'.
+    for ([_]bool{ false, true }) |u| {
+        var lexer = Lexer.init("[!--z]");
+        lexer.unicode_mode = u;
+        var parser = try Parser.init(std.testing.allocator, &lexer);
+        defer parser.deinit();
+        const root = try parser.parse();
+        defer root.deinit();
+        try std.testing.expectEqual(@as(usize, 2), root.children.items.len);
+        try std.testing.expectEqual(NodeType.char_range, root.children.items[0].type);
+        try std.testing.expectEqual(@as(u32, '!'), root.children.items[0].range_start);
+        try std.testing.expectEqual(@as(u32, '-'), root.children.items[0].range_end);
+        try std.testing.expectEqual(NodeType.char, root.children.items[1].type);
+        try std.testing.expectEqual(@as(u32, 'z'), root.children.items[1].char_value);
+    }
+    // [---]: valid range '-'..'-'.
+    for ([_]bool{ false, true }) |u| {
+        var lexer = Lexer.init("[---]");
+        lexer.unicode_mode = u;
+        var parser = try Parser.init(std.testing.allocator, &lexer);
+        defer parser.deinit();
+        const root = try parser.parse();
+        defer root.deinit();
+        try std.testing.expectEqual(@as(usize, 1), root.children.items.len);
+        try std.testing.expectEqual(NodeType.char_range, root.children.items[0].type);
+        try std.testing.expectEqual(@as(u32, '-'), root.children.items[0].range_start);
+        try std.testing.expectEqual(@as(u32, '-'), root.children.items[0].range_end);
+    }
 }
 
 test "Parser: lazy star quantifier" {

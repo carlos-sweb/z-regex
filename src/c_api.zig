@@ -1114,11 +1114,19 @@ test "error name: zregex_named_group_index records InvalidGroup" {
     try expectLastError(.ZREGEXP_OK, "");
 }
 
-test "a backward lookbehind under v is ZREGEXP_ERROR_UNSUPPORTED (E0) and RegExp modifiers compile" {
+test "backward lookbehind under v and RegExp modifiers compile; iv property is ZREGEXP_ERROR_UNSUPPORTED" {
     var opts = std.mem.zeroes(ZRegexOptions);
     opts.v = true;
-    try std.testing.expect(zregex_compile("(?<=a+)b", &opts) == null);
+    const re_lb = zregex_compile("(?<=a+)b", &opts).?;
+    defer zregex_free(re_lb);
+    var lb_slots: [2]usize = undefined;
+    try std.testing.expectEqual(@as(c_int, 1), zregex_exec_wtf8(re_lb, "aaab", 4, 0, false, &lb_slots, lb_slots.len));
+    try std.testing.expectEqualSlices(usize, &.{ 3, 4 }, &lb_slots);
+
+    opts.case_insensitive = true;
+    try std.testing.expect(zregex_compile("\\p{Lu}", &opts) == null);
     try expectLastError(.ZREGEXP_ERROR_UNSUPPORTED, "UnsupportedFeature");
+
     const re = zregex_compile("(?i:a)", null).?;
     defer zregex_free(re);
     var slots: [2]usize = undefined;
@@ -1126,10 +1134,17 @@ test "a backward lookbehind under v is ZREGEXP_ERROR_UNSUPPORTED (E0) and RegExp
     try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, &slots);
 }
 
-test "a lookaround inside a backward lookbehind is ZREGEXP_ERROR_UNSUPPORTED (F6b(3))" {
-    try std.testing.expect(zregex_compile("(?<=(?=a)b+)c", null) == null);
-    try expectLastError(.ZREGEXP_ERROR_UNSUPPORTED, "UnsupportedFeature");
-    try std.testing.expect(zregex_compile_n("(?<=a+(?!b))c", 13, null) == null);
+test "nested lookaround inside a backward lookbehind compiles and matches" {
+    const re_nest = zregex_compile("(?<=a(?=([^a]{2})d)\\w{3})\\w\\w", null).?;
+    defer zregex_free(re_nest);
+    var nest_slots: [4]usize = undefined;
+    try std.testing.expectEqual(@as(c_int, 1), zregex_exec_wtf8(re_nest, "abcdef", 6, 0, false, &nest_slots, nest_slots.len));
+    try std.testing.expectEqualSlices(usize, &.{ 4, 6, 1, 3 }, &nest_slots);
+
+    var opts = std.mem.zeroes(ZRegexOptions);
+    opts.v = true;
+    opts.case_insensitive = true;
+    try std.testing.expect(zregex_compile_n("\\p{Lu}", 6, &opts) == null);
     try std.testing.expectEqual(ZRegexError.ZREGEXP_ERROR_UNSUPPORTED, zregex_last_error());
     try std.testing.expectEqualStrings("UnsupportedFeature", std.mem.span(zregex_last_error_name()));
     // Fixed length, no captures: runs.

@@ -385,7 +385,7 @@ pub fn HelpersFor(comptime Unit: type) type {
             const cap_start: usize = @intCast(cap.start);
             const cap_end: usize = @intCast(cap.end);
             if (cap_end < cap_start) return pos;
-            const decode_mode: Mode = if (case_insensitive) rt.mode else .code_unit;
+            const decode_mode: Mode = rt.mode;
             const fold_mode: casefold.FoldMode = if (rt.mode == .code_point) .unicode else .legacy;
             const subj = subjectOf(input);
 

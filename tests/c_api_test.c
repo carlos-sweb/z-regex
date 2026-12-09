@@ -143,7 +143,10 @@ static void test_utilities_and_errors(void) {
     assert(zregex_is_valid_pattern("\\d+"));
     assert(!zregex_is_valid_pattern("(unclosed"));
 
-    assert(zregex_compile("(?<=(?=a)b+)c", NULL) == NULL);
+    ZRegexOptions iv_opts = {0};
+    iv_opts.v = true;
+    iv_opts.case_insensitive = true;
+    assert(zregex_compile("\\p{Lu}", &iv_opts) == NULL);
     assert(zregex_last_error() == ZREGEXP_ERROR_UNSUPPORTED);
     assert(strcmp(zregex_last_error_name(), "UnsupportedFeature") == 0);
     const char *msg = zregex_error_message(ZREGEXP_ERROR_UNSUPPORTED);
