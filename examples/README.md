@@ -46,4 +46,4 @@ Recommended pattern for JS engines, scanners and latency-sensitive callers:
 - Use `std.heap.DebugAllocator(.{}).init` (Zig 0.17) during development to catch leaks.
 - Always call `deinit()` on compiled `Regex`, `Scratch` and `MatchResult` values.
 - `MatchResult` slices borrow from the original input buffer, so keep the input alive while inspecting matches.
-- See [docs/API.md](../docs/API.md) for the stable API contract (Zig and `include/zregex.h`) and [docs/LIMITATIONS.md](../docs/LIMITATIONS.md) for supported ECMA-262 features.
+- See [docs/API.md](../docs/API.md) for the stable API contract (Zig and `include/zregex.h`), execution limits, and error codes.

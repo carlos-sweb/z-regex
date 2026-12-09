@@ -95,18 +95,7 @@ What's real and tested (see `properties.zig`/`casefold.zig`'s own tests, and the
   `generateChar` already uses for ASCII letters, just with a whole UTF-8 byte run on
   each branch instead of one byte. Codepoints with no case pair (`casefold.toUpper`/
   `toLower` both `null`, e.g. CJK ideographs) fall through to the plain byte sequence
-  unchanged. **Not covered**: non-ASCII character *ranges* (`[À-Ö]` under
-  `case_insensitive`) — unlike ASCII's uniform +32 shift, Unicode case mappings aren't a
-  simple offset over an arbitrary range, so folding a whole range would need per-codepoint
-  expansion rather than the single-pair-per-member trick above; see "Not yet implemented"
-  below.
-
-What's NOT implemented yet (see `docs/KNOWN_LIMITATIONS.md` for full detail):
-
-- Unicode-aware `case_insensitive` for non-ASCII character *ranges*, e.g. `[À-Ö]` or
-  `\p{...}`-in-a-class members (ASCII ranges/classes, and individual non-ASCII literal
-  characters both standalone and as a single class member, already work — see above).
-- `u`/`v` regex flags.
+  unchanged. Non-ASCII ranges and classes are case-folded during HIR lowering (`src/frontend/lower/fold.zig`).
 
 ## Files
 
