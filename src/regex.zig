@@ -2333,13 +2333,11 @@ test "Regex: compiling classes leaks nothing on any allocation failure (F2b)" {
         fn run(allocator: std.mem.Allocator) !void {
             var re = try Regex.compileWithOptions(allocator, "[\u{E9}\\p{L}][^\\P{N}a][[^a-z]&&\\p{L}]", .{ .v = true });
             re.deinit();
-            // Under `iv` (F7c-0): the folded path, and a rejected operand.
+            // Under `iv`: folded classes, negated classes, properties, and set ops.
             var ri = try Regex.compileWithOptions(allocator, "[\u{E9}a-z][^0-9][[0-9]&&[0-5]]", .{ .v = true, .case_insensitive = true });
             ri.deinit();
-            if (Regex.compileWithOptions(allocator, "[\u{E9}a][[a-z]&&[a-m]]", .{ .v = true, .case_insensitive = true })) |r| {
-                r.deinit();
-                return error.TestUnexpectedResult;
-            } else |err| if (err != error.UnsupportedFeature) return err;
+            var r2 = try Regex.compileWithOptions(allocator, "[\u{E9}a][[a-z]&&[a-m]][^\\P{Lu}]", .{ .v = true, .case_insensitive = true });
+            r2.deinit();
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Run.run, .{});

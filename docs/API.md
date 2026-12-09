@@ -49,9 +49,7 @@ Built with `zig build` (installs `zig-out/lib/libzregex.*` and `zig-out/include/
 
 Valid ECMA-262 syntax that is not implemented returns `error.UnsupportedFeature` (`ZREGEXP_ERROR_UNSUPPORTED = 9`) — never a wrong match result and never a syntax error.
 
-Currently, `error.UnsupportedFeature` applies only to:
-- `v` + `i` (`iv`) on property escapes (`\p{...}`/`\P{...}`), negated classes, or set-operation operands that are not closed under Unicode simple case folding (where `v`'s `MaybeSimpleCaseFolding` differs from `iu`).
-- Builds compiled with `-Dproperties_of_strings=false` when using string properties other than `Emoji_Keycap_Sequence` (enabled by default).
+Currently, `error.UnsupportedFeature` applies only in builds compiled with `-Dproperties_of_strings=false` when using string properties other than `Emoji_Keycap_Sequence` (enabled by default). In the default build, every valid ECMA-262 pattern compiles.
 
 ### `RegexError` (35 errors) → `ZRegexError`
 

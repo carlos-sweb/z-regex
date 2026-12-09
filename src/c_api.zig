@@ -627,7 +627,7 @@ export fn zregex_error_message(err: ZRegexError) [*:0]const u8 {
         .ZREGEXP_ERROR_UNMATCHED_PAREN => "Unmatched parenthesis",
         .ZREGEXP_ERROR_INVALID_RANGE => "Invalid character range",
         .ZREGEXP_ERROR_UNKNOWN => "Unknown error",
-        .ZREGEXP_ERROR_UNSUPPORTED => "Pattern uses a feature not supported yet (lookbehind of variable length or with captures)",
+        .ZREGEXP_ERROR_UNSUPPORTED => "Pattern uses a feature not supported in this build",
     };
 }
 
@@ -1114,7 +1114,7 @@ test "error name: zregex_named_group_index records InvalidGroup" {
     try expectLastError(.ZREGEXP_OK, "");
 }
 
-test "backward lookbehind under v and RegExp modifiers compile; iv property is ZREGEXP_ERROR_UNSUPPORTED" {
+test "backward lookbehind under v, iv properties, and RegExp modifiers compile" {
     var opts = std.mem.zeroes(ZRegexOptions);
     opts.v = true;
     const re_lb = zregex_compile("(?<=a+)b", &opts).?;
@@ -1124,8 +1124,11 @@ test "backward lookbehind under v and RegExp modifiers compile; iv property is Z
     try std.testing.expectEqualSlices(usize, &.{ 3, 4 }, &lb_slots);
 
     opts.case_insensitive = true;
-    try std.testing.expect(zregex_compile("\\p{Lu}", &opts) == null);
-    try expectLastError(.ZREGEXP_ERROR_UNSUPPORTED, "UnsupportedFeature");
+    const re_iv = zregex_compile("\\P{Lu}", &opts).?;
+    defer zregex_free(re_iv);
+    var iv_slots: [2]usize = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), zregex_exec_wtf8(re_iv, "a", 1, 0, false, &iv_slots, iv_slots.len));
+    try std.testing.expectEqual(@as(c_int, 1), zregex_exec_wtf8(re_iv, "1", 1, 0, false, &iv_slots, iv_slots.len));
 
     const re = zregex_compile("(?i:a)", null).?;
     defer zregex_free(re);
@@ -1141,12 +1144,6 @@ test "nested lookaround inside a backward lookbehind compiles and matches" {
     try std.testing.expectEqual(@as(c_int, 1), zregex_exec_wtf8(re_nest, "abcdef", 6, 0, false, &nest_slots, nest_slots.len));
     try std.testing.expectEqualSlices(usize, &.{ 4, 6, 1, 3 }, &nest_slots);
 
-    var opts = std.mem.zeroes(ZRegexOptions);
-    opts.v = true;
-    opts.case_insensitive = true;
-    try std.testing.expect(zregex_compile_n("\\p{Lu}", 6, &opts) == null);
-    try std.testing.expectEqual(ZRegexError.ZREGEXP_ERROR_UNSUPPORTED, zregex_last_error());
-    try std.testing.expectEqualStrings("UnsupportedFeature", std.mem.span(zregex_last_error_name()));
     // Fixed length, no captures: runs.
     const re = zregex_compile("(?<=a)b", null).?;
     defer zregex_free(re);

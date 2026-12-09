@@ -493,11 +493,26 @@ test "F5c 1.1: bare operands, chained operators and nested unions under v" {
     }) |c| {
         try testing.expectError(c[1], zregex.Regex.compileWithOptions(testing.allocator, c[0], v));
     }
-    // Under `iv` an operand must be closed under the folding (F7c-0): `a`
-    // isn't (its class is {a, A}), `\d` is.
+    // Under `iv` operands fold before set ops (`MaybeSimpleCaseFolding`).
     const iv: zregex.CompileOptions = .{ .v = true, .case_insensitive = true };
-    for ([_][]const u8{ "[a--b]", "[[a]b]", "[\\w--\\d]" }) |p| {
-        try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(testing.allocator, p, iv));
+    {
+        var re = try zregex.Regex.compileWithOptions(testing.allocator, "[a--b]", iv);
+        defer re.deinit();
+        try testing.expect(try re.matchFull("A"));
+        try testing.expect(!try re.matchFull("B"));
+    }
+    {
+        var re = try zregex.Regex.compileWithOptions(testing.allocator, "[[a]b]", iv);
+        defer re.deinit();
+        try testing.expect(try re.matchFull("A"));
+        try testing.expect(try re.matchFull("B"));
+    }
+    {
+        var re = try zregex.Regex.compileWithOptions(testing.allocator, "[\\w--\\d]", iv);
+        defer re.deinit();
+        try testing.expect(try re.matchFull("A"));
+        try testing.expect(try re.matchFull("\u{212A}"));
+        try testing.expect(!try re.matchFull("5"));
     }
     {
         var re = try zregex.Regex.compileWithOptions(testing.allocator, "[\\d--5]", iv);
@@ -572,7 +587,7 @@ fn compileOrError(pattern: []const u8) zregex.RegexError!void {
 
 test "F7c-3: RegexError names compile's errors" {
     try compileOrError("a+");
-    try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(testing.allocator, "\\p{Lu}", .{ .v = true, .case_insensitive = true }));
+    try testing.expectError(error.InvalidCharRange, compileOrError("[z-a]"));
     const e: zregex.RegexError = error.UnsupportedFeature;
     try testing.expect(e == error.UnsupportedFeature);
 }
@@ -614,10 +629,9 @@ test "F7c-2: the reserved opcodes 0x02 and 0x16 are never emitted" {
     }
 }
 
-// F7c-0: under `v` with `i`, literals and classes fold as under `iu` (the
-// long s and the Kelvin sign included); what `v` would fold otherwise is
-// error.UnsupportedFeature. V8's results.
-test "F7c-0: v with i folds like iu; properties, negated foldable classes and open operands are unsupported" {
+// v with i (ECMA-262 MaybeSimpleCaseFolding): every operand folds before
+// negation ([^...], \P{...}) and set operations (--, &&).
+test "F7c-0: v with i MaybeSimpleCaseFolding (properties, negated classes, set operations)" {
     const a = testing.allocator;
     try expectLookbehind("[a-z]", "iv", "\u{212A}", &.{ 0, 1 });
     try expectLookbehind("[a-z]", "iv", "\u{17F}", &.{ 0, 1 });
@@ -625,12 +639,27 @@ test "F7c-0: v with i folds like iu; properties, negated foldable classes and op
     try expectLookbehind("\u{3C3}", "iv", "\u{3C2}", &.{ 0, 1 });
     try expectLookbehind("\u{DF}", "iv", "\u{1E9E}", &.{ 0, 1 });
     try expectLookbehind("[\\w]", "iv", "\u{17F}", &.{ 0, 1 });
-    // A set operation on operands closed under the folding still compiles.
+    try expectLookbehind("[\\W]", "iv", "\u{212A}", null);
+    try expectLookbehind("[^\\W]", "iv", "\u{212A}", &.{ 0, 1 });
+    // Closed set ops.
     try expectLookbehind("[[0-9]--[5]]", "iv", "7", &.{ 0, 1 });
     try expectLookbehind("[[0-9]--[5]]", "iv", "5", null);
-    for ([_][]const u8{ "[[a-z]--[q]]", "[\\p{Lu}--[A-Z]]", "\\p{Lu}", "\\P{Lu}", "[^a-z]", "[\\p{ASCII}]" }) |p| {
-        try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(a, p, .{ .v = true, .case_insensitive = true }));
-    }
+    // Open set ops, properties, and negated classes under iv.
+    try expectLookbehind("[[a-z]--[q]]", "iv", "Q", null);
+    try expectLookbehind("[[a-z]--[q]]", "iv", "q", null);
+    try expectLookbehind("[[a-z]--[q]]", "iv", "R", &.{ 0, 1 });
+    try expectLookbehind("[\\p{Lu}--[A-Z]]", "iv", "a", null);
+    try expectLookbehind("[\\p{Lu}--[A-Z]]", "iv", "\u{00E9}", &.{ 0, 1 });
+    try expectLookbehind("\\p{Lu}", "iv", "a", &.{ 0, 1 });
+    try expectLookbehind("\\P{Lu}", "iv", "a", null);
+    try expectLookbehind("\\P{Lu}", "iv", "A", null);
+    try expectLookbehind("\\P{Lu}", "iv", "1", &.{ 0, 1 });
+    try expectLookbehind("[^a-z]", "iv", "A", null);
+    try expectLookbehind("[^a-z]", "iv", "\u{212A}", null);
+    try expectLookbehind("[^a-z]", "iv", "1", &.{ 0, 1 });
+    try expectLookbehind("[\\q{aB}--\\q{Ab}]", "iv", "ab", null);
+    try expectLookbehind("(?i:\\P{Lu})", "v", "a", null);
+    try expectLookbehind("(?-i:\\P{Lu})", "iv", "a", &.{ 0, 1 });
     // Without `i`, or with `u` instead of `v`, nothing changes.
     for ([_][]const u8{ "\\p{Lu}", "[^a-z]", "[[a-z]--[q]]" }) |p| {
         var re = try zregex.Regex.compileWithOptions(a, p, .{ .v = true });
@@ -1506,18 +1535,11 @@ test "F5c 2c-a: the properties of strings under v" {
     }
 }
 
-test "E0: valid syntax that isn't implemented is UnsupportedFeature, never a wrong result" {
-    // Every row: V8 12.4 accepts the pattern. (`\q{...}`, which until
-    // E0 read `\q` as the letter q, compiles since F5c 2a; the properties
-    // of strings since F5c 2b and 2c-a; RegExp modifiers since v0.9.6;
-    // backward lookbehinds under u/v and nested lookarounds since v0.9.7.)
+test "E0: previously UnsupportedFeature forms all compile and match" {
     const iv: zregex.CompileOptions = .{ .v = true, .case_insensitive = true };
-    const cases = [_]struct { []const u8, zregex.CompileOptions }{
-        .{ "\\p{Lu}", iv },
-        .{ "[^a-z]", iv },
-    };
-    for (cases) |c| {
-        try testing.expectError(error.UnsupportedFeature, zregex.Regex.compileWithOptions(testing.allocator, c[0], c[1]));
+    for ([_][]const u8{ "\\p{Lu}", "\\P{Lu}", "[^a-z]", "[[a-z]--[q]]" }) |p| {
+        var re = try zregex.Regex.compileWithOptions(testing.allocator, p, iv);
+        re.deinit();
     }
 }
 

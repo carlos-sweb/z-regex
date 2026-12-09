@@ -146,9 +146,13 @@ static void test_utilities_and_errors(void) {
     ZRegexOptions iv_opts = {0};
     iv_opts.v = true;
     iv_opts.case_insensitive = true;
-    assert(zregex_compile("\\p{Lu}", &iv_opts) == NULL);
-    assert(zregex_last_error() == ZREGEXP_ERROR_UNSUPPORTED);
-    assert(strcmp(zregex_last_error_name(), "UnsupportedFeature") == 0);
+    ZRegex *re_iv = zregex_compile("\\P{Lu}", &iv_opts);
+    assert(re_iv != NULL);
+    size_t iv_slots[2] = {0};
+    assert(zregex_exec_wtf8(re_iv, (const uint8_t *)"a", 1, 0, false, iv_slots, 2) == 0);
+    assert(zregex_exec_wtf8(re_iv, (const uint8_t *)"1", 1, 0, false, iv_slots, 2) == 1);
+    zregex_free(re_iv);
+
     const char *msg = zregex_error_message(ZREGEXP_ERROR_UNSUPPORTED);
     assert(msg != NULL && strlen(msg) > 0);
 

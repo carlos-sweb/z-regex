@@ -13,16 +13,11 @@
 //! can hold (a property opcode, a byte range, a 256-bit table) is encoded
 //! as a CHAR_SET instead. The executors match the widened set as it is.
 //!
-//! **Under `v` with `i` (F7c-0)** literals and classes fold as under `iu`
-//! (the `unicode` mode). What `v`'s MaybeSimpleCaseFolding would treat
-//! differently from `iu` is `error.UnsupportedFeature` (F5c, 1.x):
-//! - every property escape, `\p{...}` or `\P{...}`, alone, in a class or in
-//!   a set operation (under `v` a `\P{...}` complements after folding; and
-//!   V8, the reference, doesn't match the Kelvin sign with `\p{ASCII}`);
-//! - a negated class whose members aren't closed under the folding;
-//! - a set operation (`--`, `&&`) with an operand that isn't closed under
-//!   the folding (a closed one folds to itself, so the operation on the
-//!   unfolded operands is the spec's).
+//! **Under `v` with `i` (`MaybeSimpleCaseFolding`)** every class operand
+//! (literals, ranges, properties, `\W`, nested classes, and `--`/`&&`
+//! operands) is closed under Unicode simple case folding *before* negation
+//! (`[^...]`, `\P{...}`) or set operations (`--`, `&&`). Strings in
+//! `\q{...}` and properties of strings are canonicalized per code point.
 //!
 //! Needs the Unicode tables (property ranges, case mapping), so it lives
 //! outside `ir/`.
@@ -480,16 +475,18 @@ const Lowerer = struct {
                 var strings: std.ArrayListUnmanaged([]const u32) = .empty;
                 var chars = try CharSet.fromRanges(self.arena, &.{});
                 var empty = false;
+                var not_word = false;
                 for (n.children.items) |child| switch (child.type) {
                     .char => try ranges.append(self.arena, .{ .lo = child.char_value, .hi = child.char_value }),
                     .char_range => {
-                        // Under `iv` a `\W` member is the complement of the
-                        // extended WordCharacters, not its ranges folded
-                        // (`classMembersFolded`); not with strings yet.
-                        if (child.not_word and self.fold != null) return error.UnsupportedFeature;
-                        try ranges.append(self.arena, .{ .lo = child.range_start, .hi = child.range_end });
+                        if (child.not_word and self.fold != null) {
+                            not_word = true;
+                        } else try ranges.append(self.arena, .{ .lo = child.range_start, .hi = child.range_end });
                     },
-                    .unicode_property, .unicode_script, .unicode_script_extensions => chars = try chars.unionWith(try self.propertyMembers(child), self.arena),
+                    .unicode_property, .unicode_script, .unicode_script_extensions => {
+                        const p = if (self.fold != null) try self.foldedProperty(child) else try self.propertyMembers(child);
+                        chars = try chars.unionWith(p, self.arena);
+                    },
                     .class_string => {
                         if (child.children.items.len == 0) {
                             empty = true;
@@ -507,14 +504,20 @@ const Lowerer = struct {
                     },
                     else => return error.InvalidPattern,
                 };
-                chars = try chars.unionWith(try CharSet.fromRanges(self.arena, ranges.items), self.arena);
+                if (ranges.items.len > 0) {
+                    const plain = try CharSet.fromRanges(self.arena, ranges.items);
+                    const member_chars = if (self.fold) |mode| try fold_mod.foldSet(self.arena, plain, mode) else plain;
+                    chars = try chars.unionWith(member_chars, self.arena);
+                }
+                if (not_word) {
+                    const word = try CharSet.fromRanges(self.arena, &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = 'A', .hi = 'Z' }, .{ .lo = '_', .hi = '_' }, .{ .lo = 'a', .hi = 'z' } });
+                    const extended = try fold_mod.foldSet(self.arena, word, .unicode);
+                    chars = try chars.unionWith(try extended.complement(self.arena), self.arena);
+                }
                 if (n.inverted) {
                     // MayContainStrings (the parser) keeps strings out of a
                     // negated class.
                     if (strings.items.len > 0 or empty) return error.InvalidPattern;
-                    // Under `iv` a negated class must be closed under the
-                    // folding (F7c-0).
-                    if (self.fold) |mode| if (!(try fold_mod.foldSet(self.arena, chars, mode)).eql(chars)) return error.UnsupportedFeature;
                     chars = try chars.complement(self.arena);
                 }
                 return .{ .chars = chars, .strings = uniqueStrings(strings.items), .empty = empty };
@@ -564,19 +567,19 @@ const Lowerer = struct {
                         strings.appendAssumeCapacity(try self.foldedString(cps));
                     }
                 }
-                return .{ .chars = try CharSet.fromRanges(self.arena, ranges.items), .strings = uniqueStrings(strings.items), .empty = false };
+                const plain = try CharSet.fromRanges(self.arena, ranges.items);
+                const chars = if (self.fold) |mode| try fold_mod.foldSet(self.arena, plain, mode) else plain;
+                return .{ .chars = chars, .strings = uniqueStrings(strings.items), .empty = false };
             },
-            .unicode_property, .unicode_script, .unicode_script_extensions => return .{ .chars = try self.propertyMembers(n), .strings = &.{}, .empty = false },
+            .unicode_property, .unicode_script, .unicode_script_extensions => return .{ .chars = if (self.fold != null) try self.foldedProperty(n) else try self.propertyMembers(n), .strings = &.{}, .empty = false },
             else => return error.InvalidPattern,
         }
     }
 
-    /// An operand of `--`/`&&` with strings: under `iv` its code points must
-    /// be closed under the folding (F7c-0); its strings are folded already.
+    /// An operand of `--`/`&&` with strings: code points and strings are
+    /// folded already when `self.fold` is set.
     fn classStringsOperand(self: *Lowerer, n: *const AstNode) LowerError!ClassStrings {
-        const value = try self.classStringsValue(n);
-        if (self.fold) |mode| if (!(try fold_mod.foldSet(self.arena, value.chars, mode)).eql(value.chars)) return error.UnsupportedFeature;
-        return value;
+        return self.classStringsValue(n);
     }
 
     /// A class with strings, as ECMA-262 compiles it (CompileAtom): the
@@ -586,7 +589,6 @@ const Lowerer = struct {
     /// can't both match, and under one prefix the longer continuations still
     /// come first, so the order is the same.
     noinline fn lowerClassStrings(self: *Lowerer, n: *const AstNode) LowerError!*const Node {
-        if (self.v_fold and hasProperty(n)) return error.UnsupportedFeature;
         const value = try self.classStringsValue(n);
         var alts: std.ArrayListUnmanaged(*const Node) = .empty;
         if (value.strings.len > 0) try self.appendTrie(&alts, value.strings, 0, 0);
@@ -722,7 +724,6 @@ const Lowerer = struct {
     }
 
     noinline fn lowerProperty(self: *Lowerer, n: *const AstNode) LowerError!*const Node {
-        if (self.v_fold) return error.UnsupportedFeature;
         // The property's own code points; a standalone `\P{...}` is the
         // node's `inverted`, applied once by `charSetNode` (the opcode's
         // `_INV` form), not by `propertyMembers`.
@@ -735,17 +736,15 @@ const Lowerer = struct {
         };
         if (n.char_value > 0xFF) return error.InvalidPattern;
         if (self.fold != null and propertyDelta(n).len > 0) {
-            // Under `iu`: the closure of the property, or of its complement,
-            // from the generated delta. An empty delta adds nothing to
-            // either (no class crosses the property's edge): the property
-            // opcode stays.
+            // Under `iu`/`iv`: the closure of the property (or under `iv`
+            // the complement of the closure for `\P{...}`). An empty delta
+            // adds nothing to either: the property opcode stays.
             return self.charSetNodeFrom(try self.foldedProperty(n), false, .set, .{ .property = true });
         }
         return self.charSetNodeFrom(members, n.inverted, .{ .property = .{ .kind = kind, .value = @intCast(n.char_value) } }, .{ .property = true });
     }
 
     noinline fn lowerClassSetOp(self: *Lowerer, n: *const AstNode) LowerError!*const Node {
-        if (self.v_fold and hasProperty(n)) return error.UnsupportedFeature;
         return self.charSetNodeFrom(try self.classSetOpMembers(n), n.inverted, .set, .{ .property = hasProperty(n), .set_operation = true });
     }
 
@@ -754,13 +753,6 @@ const Lowerer = struct {
         const children = n.children.items;
         // `[]` (D3): an empty table, never matches.
         if (children.len == 0 and !n.inverted) return self.charSetNode(try CharSet.fromRanges(self.arena, &.{}), false, .set);
-        if (self.v_fold) {
-            if (hasProperty(n)) return error.UnsupportedFeature;
-            if (n.inverted) {
-                const plain = try self.classMembers(n, false);
-                if (!(try fold_mod.foldSet(self.arena, plain, .unicode)).eql(plain)) return error.UnsupportedFeature;
-            }
-        }
 
         for (children) |child| switch (child.type) {
             .unicode_property, .unicode_script, .unicode_script_extensions => return self.charSetNodeFrom(try self.classMembersAny(n), n.inverted, .set, .{ .property = true }),
@@ -845,9 +837,15 @@ const Lowerer = struct {
     }
 
     /// A `\p{...}`/`\P{...}` node's `u` closure (F5b), negation included.
+    /// Under `iu`, `\P{P}` is `fold(complement(P))`; under `iv`, `\P{P}` is
+    /// `complement(fold(P))` (ECMA-262 MaybeSimpleCaseFolding).
     fn foldedProperty(self: *Lowerer, n: *const AstNode) LowerError!CharSet {
         const delta = propertyDelta(n);
         if (delta.len == 0) return self.propertyMembers(n);
+        if (self.v_fold and n.inverted) {
+            const closure = try fold_mod.foldProperty(self.arena, try self.propertyTable(n), delta, false);
+            return closure.complement(self.arena);
+        }
         return fold_mod.foldProperty(self.arena, try self.propertyTable(n), delta, n.inverted);
     }
 
@@ -935,26 +933,24 @@ const Lowerer = struct {
 
     /// One operand of a `v` set operation, or a nested class in a union: a
     /// class (its members, then its own `[^...]` as a complement), a nested
-    /// set operation (likewise) or a bare `\p{...}`. Not folded: under `iv`
-    /// it must be closed under the folding (F7c-0).
+    /// set operation (likewise) or a bare `\p{...}`. Under `iv`, each operand
+    /// is closed under Unicode simple case folding before negation or set ops.
     fn classSetOperand(self: *Lowerer, n: *const AstNode) LowerError!CharSet {
-        const set = switch (n.type) {
+        return switch (n.type) {
             .char_class => blk: {
-                const members = try self.classMembers(n, false);
+                const members = try self.classMembersAny(n);
                 break :blk if (n.inverted) try members.complement(self.arena) else members;
             },
             .class_set_op => blk: {
                 const members = try self.classSetOpMembers(n);
                 break :blk if (n.inverted) try members.complement(self.arena) else members;
             },
-            .unicode_property, .unicode_script, .unicode_script_extensions => try self.propertyMembers(n),
-            else => return error.InvalidPattern,
+            .unicode_property, .unicode_script, .unicode_script_extensions => if (self.fold != null)
+                try self.foldedProperty(n)
+            else
+                try self.propertyMembers(n),
+            else => error.InvalidPattern,
         };
-        // Under `iv` (F7c-0): an operand closed under the folding folds to
-        // itself, so the operation on the unfolded operands is the spec's.
-        // Any other needs `v`'s MaybeSimpleCaseFolding (F5c, 1.x).
-        if (self.fold) |mode| if (!(try fold_mod.foldSet(self.arena, set, mode)).eql(set)) return error.UnsupportedFeature;
-        return set;
     }
 
     /// `[A--B--C]` / `[A&&B&&C]` without the outermost `[^...]` (the node's

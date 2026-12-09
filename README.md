@@ -22,7 +22,7 @@ Every pattern is compiled once to a unified HIR and automatically routed at comp
 | Feature | Executor | Notes |
 |---|---|---|
 | Literals, quantifiers, classes, anchors, `\b`/`\B`, alternation, groups | **T0** | Linear time (`O(n·m)`, ReDoS-free): SIMD literal / class-run / Shift-And / Teddy / StringTrie fast paths, compile-time forward & reverse DFA, OnePass DFA + BoundedBt, Pike VM (plain & tagged) |
-| Unicode `u`, `\p{…}` / `\P{…}`, Unicode case folding (`i`), `v` sets & properties of strings | **T0** | Runs in code-point mode on T0's fast paths, DFA, and VMs (`iv` cases where `MaybeSimpleCaseFolding` differs from `iu` return `error.UnsupportedFeature`) |
+| Unicode `u`, `\p{…}` / `\P{…}`, Unicode case folding (`i`), `v` sets & properties of strings | **T0** | Runs in code-point mode on T0's fast paths, DFA, and VMs (including full `iv` `MaybeSimpleCaseFolding`) |
 | ES2025 RegExp modifiers `(?ims-ims:...)` | **T0 / T2** | Supported across T0 (DFA, PikeVM, OnePass), T2 interpreter, and T2 native JIT |
 | Backreferences, lookahead, lookbehind (fixed, variable, captures, backrefs, nested lookarounds, `u`/`v`) | **T2** | Explicit-stack backtracker + native JIT (`x86_64`, `aarch64`, `riscv64`), bounded by configurable `ExecLimits` |
 
