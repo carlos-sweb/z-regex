@@ -210,6 +210,64 @@ pub fn build(b: *std.Build) void {
     shared_lib.installHeader(b.path("include/zregex.h"), "zregex.h");
     b.installArtifact(shared_lib);
 
+    // Precompiled library + Zig SDK (`zig build lib -Doptimize=ReleaseFast`):
+    // -Dlinkage=static (default): installs `zig-out/lib/libzregex.a` (zero libc),
+    //   `zig-out/sdk/zregex_sdk.zig`, and `zig-out/include/zregex.h`
+    // -Dlinkage=dynamic|both:     also installs `zig-out/lib/libzregex.so` (or .dylib)
+    // Exports all 40 official `zregex_*` C-ABI symbols plus `zregex_sdk_*`.
+    const LibLinkage = enum { static, dynamic, both };
+    const lib_linkage = b.option(LibLinkage, "linkage", "Library linkage for `zig build lib`: static (default), dynamic, or both") orelse .static;
+    const strip_lib = optimize != .debug;
+
+    const lib_step = b.step("lib", "Build precompiled libzregex (.a default, or -Dlinkage=dynamic|both) + SDK + C header");
+    {
+        const install_sdk = b.addInstallFile(b.path("sdk/zregex_sdk.zig"), "sdk/zregex_sdk.zig");
+        lib_step.dependOn(&install_sdk.step);
+
+        if (lib_linkage == .static or lib_linkage == .both) {
+            const sdk_static_mod = b.createModule(.{
+                .root_source_file = b.path("sdk/sdk_abi.zig"),
+                .target = target,
+                .optimize = optimize,
+                .strip = strip_lib,
+                .pic = true,
+            });
+            sdk_static_mod.addImport("zregex", lib_module);
+            sdk_static_mod.addImport("c_api", c_api_module);
+
+            const static_lib = b.addLibrary(.{
+                .name = "zregex",
+                .root_module = sdk_static_mod,
+                .linkage = .static,
+            });
+            static_lib.installHeader(b.path("include/zregex.h"), "zregex.h");
+            const install_static = b.addInstallArtifact(static_lib, .{});
+            lib_step.dependOn(&install_static.step);
+        }
+
+        if (lib_linkage == .dynamic or lib_linkage == .both) {
+            const sdk_dyn_mod = b.createModule(.{
+                .root_source_file = b.path("sdk/sdk_abi.zig"),
+                .target = target,
+                .optimize = optimize,
+                .strip = strip_lib,
+                .link_libc = true,
+            });
+            sdk_dyn_mod.addImport("zregex", lib_module);
+            sdk_dyn_mod.addImport("c_api", c_api_module);
+
+            const dyn_lib = b.addLibrary(.{
+                .name = "zregex",
+                .root_module = sdk_dyn_mod,
+                .version = .{ .major = 1, .minor = 0, .patch = 1 },
+                .linkage = .dynamic,
+            });
+            dyn_lib.installHeader(b.path("include/zregex.h"), "zregex.h");
+            const install_dyn = b.addInstallArtifact(dyn_lib, .{});
+            lib_step.dependOn(&install_dyn.step);
+        }
+    }
+
     // =============================================================================
     // Testing
     // =============================================================================

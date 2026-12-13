@@ -1,6 +1,6 @@
 .{
     .name = .zregex,
-    .version = "1.0.0",
+    .version = "1.0.1",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x9f5d80d31b316173,
     .description = "ECMA-262 regular expressions for Zig, with a C ABI",
@@ -8,6 +8,7 @@
         "build.zig",
         "build.zig.zon",
         "include/",
+        "sdk/",
         "src/",
         "tests/",
         "examples/",
