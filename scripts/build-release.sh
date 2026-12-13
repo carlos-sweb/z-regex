@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cross-compiles libzregex.a + zregex_sdk.zig + zregex.h (7 POSIX targets)
-# and libzregex.so + zregex_sdk.zig + zregex.h (3 Linux GNU targets).
-#
-# Usage:
-#   cd ~/z-regex && bash scripts/build-release.sh
+# Cross-compiles libzregex (9 static + 5 dynamic targets, ReleaseFast) + SDK + header
+# and packs ALL targets into ONE unified archive: dist/v<VERSION>/libzregex-v<VERSION>.tar.gz
 
 VERSION="$(grep '\.version' build.zig.zon | sed -E 's/.*"([^"]+)".*/\1/')"
 TAG="v${VERSION}"
@@ -27,67 +24,62 @@ DYNAMIC_TARGETS=(
   "riscv64-linux-gnu"
 )
 
+WINDOWS_TARGETS=(
+  "x86_64-windows-gnu"
+  "aarch64-windows-gnu"
+)
+
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
+STAGE="${DIST_DIR}/stage"
+mkdir -p "${STAGE}/lib" "${STAGE}/sdk" "${STAGE}/include"
 
-echo "=== Building libzregex ${TAG} (7 static .a + 3 Linux dynamic .so, ReleaseFast) ==="
-
-BUILT_STATIC=()
-FAILED_STATIC=()
-BUILT_DYN=()
-FAILED_DYN=()
+echo "=== Building libzregex ${TAG} (9 static + 5 dynamic targets, ReleaseFast) ==="
 
 for target in "${STATIC_TARGETS[@]}"; do
-  echo "--> [${target}] Building libzregex.a + zregex_sdk.zig + zregex.h..."
-  PREFIX="${DIST_DIR}/stage-a-${target}"
-  if zig build lib -Dlinkage=static -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"; then
-    ARCHIVE="${DIST_DIR}/libzregex-${target}.tar.gz"
-    tar -czf "${ARCHIVE}" -C "${PREFIX}" \
-      "lib/libzregex.a" \
-      "sdk/zregex_sdk.zig" \
-      "include/zregex.h"
-    echo "    OK: ${ARCHIVE} ($(du -h "${ARCHIVE}" | awk '{print $1}'))"
-    BUILT_STATIC+=("${target}")
-  else
-    echo "    FAIL (.a): ${target}"
-    FAILED_STATIC+=("${target}")
-  fi
+  echo "--> [${target}] Building libzregex.a..."
+  PREFIX="${DIST_DIR}/p-${target}"
+  rm -rf "${PREFIX}"
+  zig build lib -Dlinkage=static -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
+  mkdir -p "${STAGE}/lib/${target}"
+  cp -a "${PREFIX}/lib/libzregex.a" "${STAGE}/lib/${target}/"
+  cp -a "${PREFIX}/sdk/zregex_sdk.zig" "${STAGE}/sdk/"
+  cp -a "${PREFIX}/include/zregex.h" "${STAGE}/include/"
   rm -rf "${PREFIX}"
 done
 
 for target in "${DYNAMIC_TARGETS[@]}"; do
-  echo "--> [${target}] Building libzregex.so + zregex_sdk.zig + zregex.h..."
-  PREFIX="${DIST_DIR}/stage-so-${target}"
-  if zig build lib -Dlinkage=dynamic -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"; then
-    ARCHIVE="${DIST_DIR}/libzregex-${target}-shared.tar.gz"
-    ARCHIVE_ABS="$(pwd)/${ARCHIVE}"
-    (
-      cd "${PREFIX}" && \
-      tar -czf "${ARCHIVE_ABS}" lib/libzregex.so* sdk/zregex_sdk.zig include/zregex.h
-    )
-    echo "    OK: ${ARCHIVE} ($(du -h "${ARCHIVE}" | awk '{print $1}'))"
-    BUILT_DYN+=("${target}")
-  else
-    echo "    FAIL (.so): ${target}"
-    FAILED_DYN+=("${target}")
-  fi
+  echo "--> [${target}] Building libzregex.so..."
+  PREFIX="${DIST_DIR}/p-${target}"
+  rm -rf "${PREFIX}"
+  zig build lib -Dlinkage=dynamic -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
+  mkdir -p "${STAGE}/lib/${target}"
+  cp -a "${PREFIX}/lib"/libzregex.so* "${STAGE}/lib/${target}/"
   rm -rf "${PREFIX}"
 done
 
-echo ""
-echo "=== Generating SHA256SUMS.txt ==="
-(
-  cd "$DIST_DIR"
-  sha256sum libzregex-*.tar.gz > SHA256SUMS.txt
-)
-cat "${DIST_DIR}/SHA256SUMS.txt"
+for target in "${WINDOWS_TARGETS[@]}"; do
+  echo "--> [${target}] Building static zregex.lib..."
+  PREFIX="${DIST_DIR}/p-${target}-static"
+  rm -rf "${PREFIX}"
+  zig build lib -Dlinkage=static -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
+  mkdir -p "${STAGE}/lib/${target}"
+  cp -a "${PREFIX}/lib"/*zregex* "${STAGE}/lib/${target}/"
+  rm -rf "${PREFIX}"
 
-echo ""
-echo "Static  Built (${#BUILT_STATIC[@]}): ${BUILT_STATIC[*]}"
-if [ "${#FAILED_STATIC[@]}" -gt 0 ]; then
-  echo "Static  Failed (${#FAILED_STATIC[@]}): ${FAILED_STATIC[*]}"
-fi
-echo "Dynamic Built (${#BUILT_DYN[@]}): ${BUILT_DYN[*]}"
-if [ "${#FAILED_DYN[@]}" -gt 0 ]; then
-  echo "Dynamic Failed (${#FAILED_DYN[@]}): ${FAILED_DYN[*]}"
-fi
+  echo "--> [${target}] Building dynamic zregex.dll..."
+  PREFIX="${DIST_DIR}/p-${target}-dyn"
+  rm -rf "${PREFIX}"
+  zig build lib -Dlinkage=dynamic -Dtarget="${target}" -Doptimize=ReleaseFast --prefix "${PREFIX}"
+  mkdir -p "${STAGE}/lib/${target}-shared"
+  [ -d "${PREFIX}/bin" ] && cp -a "${PREFIX}/bin"/*zregex* "${STAGE}/lib/${target}-shared/" || true
+  [ -d "${PREFIX}/lib" ] && cp -a "${PREFIX}/lib"/*zregex* "${STAGE}/lib/${target}-shared/" || true
+  rm -rf "${PREFIX}"
+done
+
+ARCHIVE="libzregex-${TAG}.tar.gz"
+tar -czf "${DIST_DIR}/${ARCHIVE}" -C "${STAGE}" lib sdk include
+rm -rf "${STAGE}"
+
+(cd "${DIST_DIR}" && sha256sum "${ARCHIVE}" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+echo "OK: ${DIST_DIR}/${ARCHIVE} ($(du -h "${DIST_DIR}/${ARCHIVE}" | awk '{print $1}'))"
